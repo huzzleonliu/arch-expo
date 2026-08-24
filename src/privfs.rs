@@ -133,7 +133,10 @@ pub fn real_user() -> String {
 }
 
 fn passwd_home(user: &str) -> Option<PathBuf> {
-    let out = Command::new("getent").args(["passwd", user]).output().ok()?;
+    let out = Command::new("getent")
+        .args(["passwd", user])
+        .output()
+        .ok()?;
     if !out.status.success() {
         return None;
     }
@@ -224,7 +227,9 @@ fn sudo_cat(path: &Path) -> Result<Vec<u8>> {
         c.args(["-n", "cat", "--"]).arg(path);
         c
     };
-    let out = cmd.output().with_context(|| format!("sudo cat {}", path.display()))?;
+    let out = cmd
+        .output()
+        .with_context(|| format!("sudo cat {}", path.display()))?;
     if !out.status.success() {
         let err = String::from_utf8_lossy(&out.stderr);
         bail!("无权读取 {}：{err}", path.display());
@@ -278,7 +283,9 @@ pub fn run_as_real_user(script: &Path, cwd: &Path) -> Result<()> {
     }
     let status = if is_root() {
         let user = sudo_user().ok_or_else(|| {
-            anyhow::anyhow!("makepkg 不能以 root 运行。请用普通用户启动，或 sudo -u <用户> 执行构建。")
+            anyhow::anyhow!(
+                "makepkg 不能以 root 运行。请用普通用户启动，或 sudo -u <用户> 执行构建。"
+            )
         })?;
         Command::new("sudo")
             .args(["-u", &user, "--", "bash"])

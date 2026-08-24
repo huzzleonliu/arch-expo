@@ -1,4 +1,5 @@
 //! 把本机文件与 pacman 数据库里的「标准包内容」比对，找出配置改动。
+//! 白/黑名单见 `assets/default.toml` 与 `assets/default/programs/`，由 `crate::rules` 加载。
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs;
@@ -10,6 +11,7 @@ use flate2::read::GzDecoder;
 
 use crate::pm::{Package, PackageManager};
 use crate::privfs;
+use crate::rules::rules;
 
 #[derive(Debug, Clone)]
 pub struct ScanProgress {
@@ -134,11 +136,97 @@ pub fn scan_selected_with(
         report(&progress);
     })?;
 
+    progress.message = "应用用户 config.toml…".into();
+    progress.detail.clear();
+    progress.found = out.len();
+    report(&progress);
+    apply_user_list(&mut out, &mut seen)?;
+
+    let dump_path = dump_scan_debug_list(&out).ok();
+
     progress.found = out.len();
     progress.message = "扫描完成".into();
-    progress.detail = format!("共 {} 处改动", out.len());
+    progress.detail = match &dump_path {
+        Some(p) => format!("共 {} 处改动；列表 {}", out.len(), p.display()),
+        None => format!("共 {} 处改动", out.len()),
+    };
     report(&progress);
     Ok(out)
+}
+
+/// `~/.config/arch-expo/config.toml`：黑名单先从结果里拿掉，白名单再强制加回。
+fn apply_user_list(out: &mut Vec<FileChange>, seen: &mut HashSet<PathBuf>) -> Result<()> {
+    let Some(list) = crate::list::load()? else {
+        return Ok(());
+    };
+
+    out.retain(|ch| {
+        let drop = list.is_blacklisted(&ch.path) && !list.is_whitelisted(&ch.path);
+        if drop {
+            seen.remove(&ch.path);
+        }
+        !drop
+    });
+
+    for (owner, path) in list.collect_whitelist_files() {
+        if !path.is_file() {
+            continue;
+        }
+        if !seen.insert(path.clone()) {
+            continue;
+        }
+        out.push(FileChange {
+            path,
+            owner: Some(owner),
+            kind: ChangeKind::UserConfig,
+            via: None,
+            selected: true,
+        });
+    }
+    Ok(())
+}
+
+/// 调试：把最终扫描列表写到桌面，方便对照筛规则。
+fn dump_scan_debug_list(changes: &[FileChange]) -> Result<PathBuf> {
+    let home = crate::privfs::real_home();
+    let desktop = std::env::var("XDG_DESKTOP_DIR")
+        .ok()
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .filter(|p| p.is_dir())
+        .unwrap_or_else(|| {
+            let d = home.join("Desktop");
+            if d.is_dir() {
+                d
+            } else {
+                home
+            }
+        });
+    let dest = desktop.join("arch-expo-scan.txt");
+    let mut lines = Vec::with_capacity(changes.len() + 4);
+    lines.push(format!("# arch-expo 扫描结果  {} 项", changes.len()));
+    lines.push("# kind\towner\tvia\tpath".into());
+    let mut rows: Vec<_> = changes.iter().collect();
+    rows.sort_by(|a, b| {
+        let oa = a.owner.as_deref().unwrap_or("");
+        let ob = b.owner.as_deref().unwrap_or("");
+        oa.cmp(ob).then_with(|| a.path.cmp(&b.path))
+    });
+    for ch in rows {
+        lines.push(format!(
+            "{}\t{}\t{}\t{}",
+            ch.kind.label(),
+            ch.owner.as_deref().unwrap_or("-"),
+            ch.via
+                .as_ref()
+                .map(|p| p.display().to_string())
+                .unwrap_or_else(|| "-".into()),
+            ch.path.display()
+        ));
+    }
+    fs::write(&dest, lines.join("\n") + "\n")
+        .with_context(|| format!("写入 {}", dest.display()))?;
+    Ok(dest)
 }
 
 /// 勾选包 + 其依赖/可选依赖里「看起来有配置」的已装包。
@@ -177,11 +265,13 @@ pub fn expand_scan_targets(selected: &[Package], installed: &[Package]) -> Vec<P
 
     let xdg = collect_xdg_stems();
     let dots = home_dotfile_packages();
+    let user_list = crate::list::load().ok().flatten();
     let mut out = selected.to_vec();
     let mut extra: Vec<Package> = names
         .into_iter()
         .filter(|n| !selected_names.contains(n))
         .filter_map(|n| by_name.get(&n).cloned())
+        .filter(|p| !package_blocked_from_backup(&p.name, user_list.as_ref()))
         .filter(|p| dep_has_config_trace(&p.name, &xdg, &dots))
         .collect();
     extra.sort_by(|a, b| a.name.cmp(&b.name));
@@ -301,74 +391,19 @@ fn is_pkg_config_dir(path: &Path) -> bool {
 }
 
 fn skip_system_walk(dir: &Path) -> bool {
-    let s = dir.to_string_lossy();
-    s == "/etc"
-        || s == "/etc/"
-        || s.starts_with("/etc/ssl")
-        || s.starts_with("/etc/ca-certificates")
-        || s.starts_with("/etc/pacman.d/gnupg")
-        || s.starts_with("/etc/systemd")
-        || s.starts_with("/etc/tpm2-tss")
+    rules().skip_system_walk(dir)
 }
 
-/// 多包装文件的 drop-in 目录。不能因为某包 mtree 里出现过，就把整棵算给它。
 fn is_shared_config_dir(path: &Path) -> bool {
-    let s = path.to_string_lossy().trim_end_matches('/').to_string();
-    let prefixes = [
-        "/etc/pam.d",
-        "/etc/profile.d",
-        "/etc/xdg",
-        "/etc/X11",
-        "/etc/sysctl.d",
-        "/etc/tmpfiles.d",
-        "/etc/modules-load.d",
-        "/etc/binfmt.d",
-        "/etc/kernel",
-        "/etc/udev",
-        "/etc/dbus-1",
-        "/etc/security",
-        "/etc/modprobe.d",
-        "/etc/NetworkManager",
-        "/etc/fonts/conf.d",
-        "/etc/skel",
-        "/usr/local/etc",
-    ];
-    prefixes.iter().any(|p| s == *p || s.starts_with(&format!("{p}/")))
-}
-
-fn is_pkg_private_dir(dir: &Path, pkg: &str) -> bool {
-    let etc_pkg = PathBuf::from(format!("/etc/{pkg}"));
-    if dir == etc_pkg || dir.starts_with(&etc_pkg) {
-        return true;
-    }
-    system_config_dirs(pkg)
-        .iter()
-        .any(|d| dir == d || dir.starts_with(d))
+    rules().is_shared_config_dir(path)
 }
 
 fn skip_extra_walk(dir: &Path, pkg: &str) -> bool {
-    if skip_system_walk(dir) {
-        return true;
-    }
-    is_shared_config_dir(dir) && !is_pkg_private_dir(dir, pkg)
+    rules().skip_extra_walk(dir, pkg)
 }
 
 fn system_config_dirs(pkg: &str) -> Vec<PathBuf> {
-    let mut dirs = match pkg {
-        "zsh" => vec![PathBuf::from("/etc/zsh")],
-        "bash" => vec![PathBuf::from("/etc/bash")],
-        "fish" => vec![PathBuf::from("/etc/fish")],
-        "pacman" => vec![PathBuf::from("/etc/pacman.d")],
-        "sudo" => vec![PathBuf::from("/etc/sudoers.d")],
-        "openssh" => vec![PathBuf::from("/etc/ssh")],
-        "systemd" | "tpm2-tss" => vec![],
-        "fontconfig" => vec![PathBuf::from("/etc/fonts")],
-        "environment-modules" => vec![],
-        _ => Vec::new(),
-    };
-    dirs.push(PathBuf::from(format!("/etc/{pkg}")));
-    dirs.retain(|d| !skip_system_walk(d));
-    dirs
+    rules().system_config_dirs(pkg)
 }
 
 fn collect_user_config(
@@ -377,19 +412,19 @@ fn collect_user_config(
     seen: &mut HashSet<PathBuf>,
 ) -> Result<()> {
     let cfg = crate::privfs::real_home().join(".config");
-    let mut names: Vec<String> = config_dir_aliases(&pkg.name)
-        .into_iter()
-        .map(str::to_string)
-        .collect();
+    let mut names: Vec<String> = config_dir_aliases(&pkg.name);
     names.push(pkg.name.clone());
     names.push(pkg_base_name(&pkg.name).to_string());
     names.sort();
     names.dedup();
     for name in names {
-        let dir = cfg.join(name);
+        let dir = cfg.join(&name);
         if !dir.exists() {
             continue;
         }
+        let owner = rules()
+            .owner_for_xdg_dir(&name)
+            .unwrap_or_else(|| pkg.name.clone());
         for entry in walkdir::WalkDir::new(&dir).into_iter().flatten() {
             if !entry.file_type().is_file() {
                 continue;
@@ -403,100 +438,41 @@ fn collect_user_config(
             }
             out.push(FileChange {
                 path,
-                owner: Some(pkg.name.clone()),
+                owner: Some(owner.clone()),
                 kind: ChangeKind::UserConfig,
                 via: None,
                 selected: true,
             });
         }
     }
-    if pkg.name == "zsh" {
-        let home = crate::privfs::real_home();
-        for name in [".zshrc", ".zshenv", ".zprofile", ".zlogin"] {
-            let path = home.join(name);
-            if path.is_file() && !is_probably_secret(&path) && seen.insert(path.clone()) {
-                out.push(FileChange {
-                    path,
-                    owner: Some(pkg.name.clone()),
-                    kind: ChangeKind::UserConfig,
-                    via: None,
-                    selected: true,
-                });
-            }
+    let home = crate::privfs::real_home();
+    let home_owner = rules().canonical_package(&pkg.name);
+    for name in rules().home_files_to_collect(&pkg.name) {
+        let path = home.join(name);
+        if path.is_file() && !is_probably_secret(&path) && seen.insert(path.clone()) {
+            out.push(FileChange {
+                path,
+                owner: Some(home_owner.clone()),
+                kind: ChangeKind::UserConfig,
+                via: None,
+                selected: true,
+            });
         }
     }
     Ok(())
 }
 
-pub fn config_dir_aliases(pkg: &str) -> Vec<&'static str> {
-    // 包名 → ~/.config 子目录（静态表，避免生命周期问题）
-    match pkg_base_name(pkg) {
-        "hyprland" | "hypr-install" => vec!["hypr"],
-        "neovim" | "nvim" | "neovide" => vec!["nvim"],
-        "alacritty" => vec!["alacritty"],
-        "zsh" => vec!["zsh"],
-        "fish" => vec!["fish"],
-        "waybar" => vec!["waybar"],
-        "waypaper" => vec!["waypaper"],
-        "fcitx5" | "fcitx5-rime" | "fcitx5-configtool" => vec!["fcitx5"],
-        "dunst" => vec!["dunst"],
-        "mako" => vec!["mako"],
-        "kitty" => vec!["kitty"],
-        "foot" => vec!["foot"],
-        "wezterm" => vec!["wezterm"],
-        "helix" => vec!["helix"],
-        "code" | "code-oss" | "visual-studio-code" | "visual-studio-code-bin" => vec!["Code", "Code - OSS"],
-        "starship" => vec!["starship"],
-        "fontconfig" => vec!["fontconfig"],
-        "mpv" => vec!["mpv"],
-        "yazi" => vec!["yazi"],
-        "satty" => vec!["satty"],
-        "clipse" => vec!["clipse"],
-        "matugen" => vec!["matugen"],
-        "git" => vec!["git"],
-        "tmux" => vec!["tmux"],
-        "sway" => vec!["sway"],
-        "river" => vec!["river"],
-        "niri" => vec!["niri"],
-        "google-chrome" | "google-chrome-stable" | "google-chrome-beta" | "google-chrome-dev"
-        | "chromium" | "ungoogled-chromium" => vec!["google-chrome", "chromium"],
-        "brave" | "brave-bin" | "brave-browser" => vec!["BraveSoftware"],
-        "vivaldi" | "vivaldi-ffmpeg-codecs" => vec!["vivaldi"],
-        "xdg-desktop-portal-hyprland" | "xdg-desktop-portal" => vec!["xdg-desktop-portal"],
-        _ => vec![],
-    }
+pub fn config_dir_aliases(pkg: &str) -> Vec<String> {
+    rules().config_dir_aliases(pkg)
 }
 
 /// 去掉常见 VCS/二进制后缀后再做目录名比对。
 pub fn pkg_base_name(pkg: &str) -> &str {
-    for suf in ["-git", "-bin", "-nightly", "-devel", "-debug"] {
-        if let Some(base) = pkg.strip_suffix(suf) {
-            if !base.is_empty() {
-                return base;
-            }
-        }
-    }
-    pkg
+    rules().pkg_base_name(pkg)
 }
 
 fn generic_xdg_name(name: &str) -> bool {
-    matches!(
-        name,
-        "dconf"
-            | "gtk-3.0"
-            | "gtk-4.0"
-            | "pulse"
-            | "systemd"
-            | "ibus"
-            | "enchant"
-            | "goa"
-            | "evolution"
-            | "procps"
-            | "user-tmpfiles.d"
-            | "session"
-            | "menus"
-            | "autostart"
-    )
+    rules().ignore_xdg_name(name)
 }
 
 /// ~/.config 下目录名和普通文件的 stem（小写）。跳过桌面环境随便生成的目录。
@@ -535,20 +511,12 @@ pub fn collect_xdg_stems() -> HashSet<String> {
 pub fn home_dotfile_packages() -> HashSet<String> {
     let home = crate::privfs::real_home();
     let mut pkgs = HashSet::new();
-    let pairs = [
-        (".zshrc", "zsh"),
-        (".zshenv", "zsh"),
-        (".zprofile", "zsh"),
-        (".bashrc", "bash"),
-        (".bash_profile", "bash"),
-        (".gitconfig", "git"),
-        (".tmux.conf", "tmux"),
-        (".vimrc", "vim"),
-        (".npmrc", "npm"),
-    ];
-    for (rel, pkg) in pairs {
-        if home.join(rel).is_file() {
-            pkgs.insert(pkg.to_string());
+    for prog in &rules().programs {
+        if !prog.home_files.iter().any(|f| home.join(f).is_file()) {
+            continue;
+        }
+        if let Some(pkg) = prog.packages.first() {
+            pkgs.insert(pkg.clone());
         }
     }
     pkgs
@@ -573,6 +541,43 @@ pub fn should_precheck_package(pkg: &str, xdg: &HashSet<String>, dots: &HashSet<
     dots.contains(pkg) || dots.contains(pkg_base_name(pkg)) || package_matches_xdg(pkg, xdg)
 }
 
+/// 勾选：list enable 优先，其次 list/default 包黑名单，否则按配置痕迹。
+pub fn package_should_check(
+    pkg: &str,
+    xdg: &HashSet<String>,
+    dots: &HashSet<String>,
+    list: Option<&crate::list::UserList>,
+) -> bool {
+    if let Some(list) = list {
+        if let Some(en) = list.enable(pkg) {
+            return en;
+        }
+        if list.is_pkg_blacklisted(pkg) {
+            return false;
+        }
+    }
+    if rules().is_package_blacklisted(pkg) {
+        return false;
+    }
+    should_precheck_package(pkg, xdg, dots)
+}
+
+/// default/list 包黑名单，或 enable=false。enable=true 始终放行。
+pub fn package_blocked_from_backup(pkg: &str, list: Option<&crate::list::UserList>) -> bool {
+    if let Some(list) = list {
+        match list.enable(pkg) {
+            Some(true) => return false,
+            Some(false) => return true,
+            None => {
+                if list.is_pkg_blacklisted(pkg) {
+                    return true;
+                }
+            }
+        }
+    }
+    rules().is_package_blacklisted(pkg)
+}
+
 fn dep_has_config_trace(pkg: &str, xdg: &HashSet<String>, dots: &HashSet<String>) -> bool {
     if should_precheck_package(pkg, xdg, dots) {
         return true;
@@ -583,216 +588,19 @@ fn dep_has_config_trace(pkg: &str, xdg: &HashSet<String>, dots: &HashSet<String>
 }
 
 pub fn is_config_like(path: &Path) -> bool {
-    let s = path.to_string_lossy();
-    s.starts_with("/etc/")
-        || s.starts_with("/usr/local/etc/")
-        || s.contains("/.config/")
-        || s.contains("/.local/share/")
-        || s.ends_with(".conf")
-        || s.ends_with(".config")
-        || s.ends_with(".toml")
-        || s.ends_with(".json")
-        || s.ends_with(".jsonc")
-        || s.ends_with(".ini")
-        || s.ends_with(".yaml")
-        || s.ends_with(".yml")
-        || s.ends_with(".lua")
-        || s.ends_with(".css")
+    rules().is_config_like(path)
 }
 
 pub fn is_machine_local(path: &Path) -> bool {
-    let s = path.to_string_lossy();
-    s == "/etc/machine-id"
-        || s == "/etc/hostname"
-        || s == "/etc/resolv.conf"
-        || s == "/etc/mtab"
-        || s == "/etc/kernel/cmdline"
-        || s.starts_with("/etc/systemd/")
-        || s.starts_with("/etc/tpm2-tss/")
-        || s.contains("/ssh_host_")
-        || s.ends_with(".pacnew")
-        || s.ends_with(".pacsave")
+    rules().is_machine_local(path)
 }
 
 pub fn is_probably_secret(path: &Path) -> bool {
-    let s = path.to_string_lossy();
-    if s.contains("/NetworkManager/system-connections/")
-        || s.contains("/ssh_host_")
-        || s.contains("/etc/ssh/") && s.contains("host")
-    {
-        return true;
-    }
-    let name = path
-        .file_name()
-        .and_then(|s| s.to_str())
-        .unwrap_or("")
-        .to_ascii_lowercase();
-    name.contains("secret")
-        || name.contains("credential")
-        || name.ends_with(".key")
-        || name.ends_with(".pem")
-        || name.contains("token")
-        || name == "ai-api.zsh"
-        || name == "shadow"
-        || name == "gshadow"
-        || name == "crypttab"
-        || name == "login data"
-        || name == "login data for account"
-        || name == "cookies"
-        || name == "extension cookies"
+    rules().is_probably_secret(path)
 }
 
 pub fn is_noise(path: &Path) -> bool {
-    let s = path.to_string_lossy();
-    if s.contains("/.git/") || s.ends_with(".bak") || s.contains(".bak.") {
-        return true;
-    }
-    if chromium_tree_root(path).is_some() {
-        return !chromium_whitelist_keep(path);
-    }
-    if path.components().any(|c| {
-        c.as_os_str()
-            .to_str()
-            .is_some_and(is_cache_or_junk_component)
-    }) {
-        return true;
-    }
-    let name = path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("")
-        .to_ascii_lowercase();
-    if is_electron_runtime_filename(&name) {
-        return true;
-    }
-    name == "lazy-lock.json"
-        || name.ends_with(".log")
-        || name.ends_with(".tmp")
-        || name.ends_with(".old")
-        || name.ends_with(".asar")
-        || name.ends_with(".bdic")
-        || name.ends_with('~')
-}
-
-fn is_chromium_top_dir(name: &str) -> bool {
-    let n = name.to_ascii_lowercase();
-    matches!(
-        n.as_str(),
-        "google-chrome"
-            | "chromium"
-            | "chrome"
-            | "brave"
-            | "bravesoftware"
-            | "vivaldi"
-            | "microsoft-edge"
-            | "microsoft-edge-dev"
-            | "microsoft-edge-beta"
-            | "microsoft-edge-stable"
-    ) || n.starts_with("google-chrome-")
-        || n.starts_with("chromium-")
-        || n.starts_with("vivaldi-")
-        || n.starts_with("microsoft-edge-")
-}
-
-/// `~/.config/google-chrome` 或 `~/.config/BraveSoftware/Brave-Browser` 这一层。
-fn chromium_tree_root(path: &Path) -> Option<PathBuf> {
-    let comps: Vec<_> = path.components().collect();
-    for i in 0..comps.len() {
-        let Some(name) = comps[i].as_os_str().to_str() else {
-            continue;
-        };
-        if !is_chromium_top_dir(name) {
-            continue;
-        }
-        let mut root: PathBuf = comps.iter().take(i + 1).collect();
-        if name.eq_ignore_ascii_case("BraveSoftware") {
-            if let Some(next) = comps.get(i + 1) {
-                root.push(next.as_os_str());
-            }
-        }
-        return Some(root);
-    }
-    None
-}
-
-/// Chromium 家族只保留书签、设置和 Native Messaging。其余默认丢掉。
-fn chromium_whitelist_keep(path: &Path) -> bool {
-    let Some(root) = chromium_tree_root(path) else {
-        return false;
-    };
-    let Ok(rel) = path.strip_prefix(&root) else {
-        return false;
-    };
-    if rel.components().any(|c| {
-        c.as_os_str()
-            .to_str()
-            .is_some_and(|s| s.eq_ignore_ascii_case("NativeMessagingHosts"))
-    }) {
-        return true;
-    }
-    let name = path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("")
-        .to_ascii_lowercase();
-    matches!(
-        name.as_str(),
-        "preferences" | "secure preferences" | "bookmarks"
-    )
-}
-
-fn is_cache_or_junk_component(name: &str) -> bool {
-    let n = name.to_ascii_lowercase();
-    if n.contains("cache") {
-        return true;
-    }
-    matches!(
-        n.as_str(),
-        "crashpad"
-            | "logs"
-            | "log"
-            | "tmp"
-            | "temp"
-            | "thumbnails"
-            | "node_modules"
-            | ".npm"
-            | "blob_storage"
-            | "local storage"
-            | "session storage"
-            | "indexeddb"
-            | "webstorage"
-            | "sharedstorage"
-            | "shared dictionary"
-            | "dictionaries"
-            | "cookies"
-    )
-}
-
-/// Chromium/Electron 写在 ~/.config/<应用>/ 下的运行时状态，不是用户配置。
-fn is_electron_runtime_filename(name: &str) -> bool {
-    matches!(
-        name,
-        "cookies"
-            | "cookies-journal"
-            | "local state"
-            | "preferences"
-            | "transportsecurity"
-            | "network persistent state"
-            | "quota manager"
-            | "quota manager-journal"
-            | "quotamanager"
-            | "quotamanager-journal"
-            | "dips"
-            | "sharedstorage"
-            | "lockfile"
-    ) || is_chromium_hash_json(name)
-}
-
-fn is_chromium_hash_json(name: &str) -> bool {
-    let Some(stem) = name.strip_suffix(".json") else {
-        return false;
-    };
-    stem.len() >= 16 && stem.bytes().all(|b| b.is_ascii_hexdigit())
+    rules().is_noise(path)
 }
 
 fn decode_mtree(raw: &[u8]) -> Result<String> {
@@ -806,7 +614,8 @@ fn decode_mtree(raw: &[u8]) -> Result<String> {
 }
 
 fn load_mtree(pkg: &Package) -> Result<Option<MtreeIndex>> {
-    let local = PathBuf::from("/var/lib/pacman/local").join(format!("{}-{}", pkg.name, pkg.version));
+    let local =
+        PathBuf::from("/var/lib/pacman/local").join(format!("{}-{}", pkg.name, pkg.version));
     let mtree_path = local.join("mtree");
     if !mtree_path.exists() {
         return Ok(None);
@@ -829,7 +638,11 @@ fn load_mtree(pkg: &Package) -> Result<Option<MtreeIndex>> {
             hashes.insert(abs, digest);
         }
     }
-    Ok(Some(MtreeIndex { files, dirs, hashes }))
+    Ok(Some(MtreeIndex {
+        files,
+        dirs,
+        hashes,
+    }))
 }
 
 fn abs_from_mtree_rel(rel: &str) -> PathBuf {
@@ -901,9 +714,7 @@ mod tests {
     fn parse_zsh_mtree_lines() {
         let dir = parse_mtree_dir("./etc/zsh time=1 type=dir");
         assert_eq!(dir, Some("./etc/zsh"));
-        let file = parse_mtree_file(
-            "./etc/zsh/zprofile time=1 type=file sha256digest=abc",
-        );
+        let file = parse_mtree_file("./etc/zsh/zprofile time=1 type=file sha256digest=abc");
         assert_eq!(file.unwrap().0, "./etc/zsh/zprofile");
         assert!(parse_mtree_file("./etc/zsh time=1 type=dir").is_none());
     }
@@ -936,12 +747,8 @@ mod tests {
         assert!(is_noise(Path::new(
             "/home/huzz/.config/foo/GPUCache/data_0"
         )));
-        assert!(is_noise(Path::new(
-            "/home/huzz/.config/foo/Cache/index"
-        )));
-        assert!(is_noise(Path::new(
-            "/home/huzz/.config/foo/logs/app.log"
-        )));
+        assert!(is_noise(Path::new("/home/huzz/.config/foo/Cache/index")));
+        assert!(is_noise(Path::new("/home/huzz/.config/foo/logs/app.log")));
         assert!(!is_noise(Path::new(
             "/home/huzz/.config/hypr/hyprland.conf"
         )));
@@ -952,9 +759,7 @@ mod tests {
         assert!(is_machine_local(Path::new(
             "/etc/tpm2-tss/fapi-profiles/P_ECCP384SHA384.json"
         )));
-        assert!(is_noise(Path::new(
-            "/home/huzz/.config/obsidian/Cookies"
-        )));
+        assert!(is_noise(Path::new("/home/huzz/.config/obsidian/Cookies")));
         assert!(is_noise(Path::new(
             "/home/huzz/.config/obsidian/Local State"
         )));
@@ -973,9 +778,10 @@ mod tests {
         assert!(is_noise(Path::new(
             "/home/huzz/.config/obsidian/WebStorage/QuotaManager"
         )));
-        assert!(!is_noise(Path::new(
+        assert!(is_noise(Path::new(
             "/home/huzz/.config/obsidian/obsidian.json"
         )));
+        assert!(is_noise(Path::new("/home/huzz/.config/obsidian/id")));
         assert!(!is_noise(Path::new(
             "/home/huzz/.config/google-chrome/Default/Preferences"
         )));
@@ -1006,6 +812,67 @@ mod tests {
         assert!(is_noise(Path::new(
             "/home/huzz/.config/obsidian/Preferences"
         )));
+        assert!(is_noise(Path::new(
+            "/home/huzz/.config/cursor/chats/abc/meta.json"
+        )));
+        assert!(is_noise(Path::new("/home/huzz/.cursor/chats/abc/store.db")));
+        assert!(!is_noise(Path::new(
+            "/home/huzz/.config/cursor/cli-config.json"
+        )));
+        assert!(!is_noise(Path::new(
+            "/home/huzz/.config/Cursor/User/settings.json"
+        )));
+        assert!(!is_noise(Path::new(
+            "/home/huzz/.config/Cursor/User/snippets/foo.json"
+        )));
+        assert!(is_noise(Path::new(
+            "/home/huzz/.config/Cursor/User/workspaceStorage/abc/state.vscdb"
+        )));
+        assert!(is_noise(Path::new(
+            "/home/huzz/.config/Cursor/User/globalStorage/storage.json"
+        )));
+        assert!(is_noise(Path::new(
+            "/home/huzz/.config/Cursor/User/History/3556acd3/entries.json"
+        )));
+        assert!(is_noise(Path::new(
+            "/home/huzz/.config/zsh/plugins/zsh-autosuggestions/zsh-autosuggestions.zsh"
+        )));
+        assert!(!is_noise(Path::new("/home/huzz/.config/zsh/plugins.zsh")));
+        assert!(!is_noise(Path::new("/home/huzz/.config/zsh/.zshrc")));
+        assert!(is_noise(Path::new("/home/huzz/.config/zsh/.histfile")));
+        assert!(is_noise(Path::new(
+            "/home/huzz/.config/cava/shaders/bar_spectrum.frag"
+        )));
+        assert!(!is_noise(Path::new("/home/huzz/.config/cava/config")));
+        assert!(is_noise(Path::new(
+            "/home/huzz/.config/clipse/clipboard_history.json"
+        )));
+        assert!(is_noise(Path::new(
+            "/home/huzz/.config/clipse/tmp_files/805971-161044978.png"
+        )));
+        assert!(!is_noise(Path::new(
+            "/home/huzz/.config/clipse/config.json"
+        )));
+        assert!(is_noise(Path::new(
+            "/home/huzz/.config/go/telemetry/local/weekends"
+        )));
+        assert!(is_noise(Path::new(
+            "/home/huzz/.config/obs-studio/profiler_data/2026-08-10.csv.gz"
+        )));
+        assert!(is_noise(Path::new(
+            "/home/huzz/.config/obs-studio/plugin_config/obs-websocket/config.json"
+        )));
+        assert!(!is_noise(Path::new(
+            "/home/huzz/.config/obs-studio/global.ini"
+        )));
+        assert!(!is_noise(Path::new("/home/huzz/.config/hypr/monitors.lua")));
+        assert!(!is_noise(Path::new(
+            "/home/huzz/.config/niri/dms/outputs.kdl"
+        )));
+        assert!(is_noise(Path::new(
+            "/home/huzz/.config/Cursor/languagepacks.json"
+        )));
+        assert!(!is_noise(Path::new("/home/huzz/.config/dconf/user")));
     }
 
     #[test]
@@ -1014,6 +881,7 @@ mod tests {
         xdg.insert("nvim".into());
         assert!(package_matches_xdg("neovim", &xdg));
         assert!(package_matches_xdg("neovim-git", &xdg));
+        assert!(!package_matches_xdg("neovide", &xdg));
         assert!(!package_matches_xdg("gcc", &xdg));
     }
 
@@ -1021,11 +889,7 @@ mod tests {
     fn hyprland_matches_hypr_dir() {
         let mut xdg = HashSet::new();
         xdg.insert("hypr".into());
-        assert!(should_precheck_package(
-            "hyprland",
-            &xdg,
-            &HashSet::new()
-        ));
+        assert!(should_precheck_package("hyprland", &xdg, &HashSet::new()));
     }
 
     #[test]
@@ -1034,5 +898,32 @@ mod tests {
         dots.insert("zsh".into());
         assert!(should_precheck_package("zsh", &HashSet::new(), &dots));
         assert!(!should_precheck_package("ffmpeg", &HashSet::new(), &dots));
+    }
+
+    #[test]
+    fn package_check_respects_enable_and_blacklist() {
+        let empty = HashSet::new();
+        let list = crate::list::UserList::parse(
+            r#"
+[packages]
+blacklist = ["go"]
+
+[programs.dconf]
+enable = true
+
+[programs.zsh]
+enable = false
+"#,
+        )
+        .unwrap();
+
+        assert!(package_should_check("dconf", &empty, &empty, Some(&list)));
+        assert!(!package_should_check("zsh", &empty, &empty, Some(&list)));
+        assert!(!package_should_check("go", &empty, &empty, Some(&list)));
+        assert!(!package_should_check("dconf", &empty, &empty, None));
+        assert!(!package_blocked_from_backup("dconf", Some(&list)));
+        assert!(package_blocked_from_backup("zsh", Some(&list)));
+        assert!(package_blocked_from_backup("dconf", None));
+        assert!(!package_blocked_from_backup("zsh", None));
     }
 }

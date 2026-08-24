@@ -1,0 +1,12 @@
+# 用户侧程序覆盖模板。复制为 ~/.config/arch-expo/programs/<程序>.toml
+# 或提交到仓库 assets/config/programs/ 作为社区示例。
+# 以 _ 开头的文件不会载入。文件名即程序名，根表就是该程序。
+
+enable = true
+
+# [whitelist]
+# file = ["$HOME/.config/example/config"]
+# folder = ["$HOME/.config/example/snippets"]
+
+# [blacklist]
+# file = ["$HOME/.config/example/cache.db"]

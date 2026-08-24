@@ -1,0 +1,3 @@
+
+packages = ["hyprland", "hypr-install"]
+xdg_dirs = ["hypr"]

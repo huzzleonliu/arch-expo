@@ -33,3 +33,9 @@ cargo run --release
 系统文件不打进官方包已占用的路径（避免 pacman 冲突），只放在 `/usr/share/<配置包>/`，安装后再 apply。
 
 密钥、`machine-id`、`ssh_host_*` 等不会导出。
+
+## 配置与贡献
+
+扫描规则在仓库 `assets/`：`default.toml` 是全局名单，`default/programs/<程序>.toml` 是各程序规则（还可再拆 `<程序>/blacklist.toml` 这类字段文件）。用户名单示例是 `assets/config/`（与 `~/.config/arch-expo/` 一一对应）：`config.toml` 加 `programs/`。
+
+启动时会在 `~/.config/arch-expo/` 写出 `config.toml`（若不存在）以及 `programs/_example.toml`、`default/programs/_example.toml`。给某个包加扫描规则：复制模板为 `assets/default/programs/<程序>.toml`，提交 PR。本机临时规则可放进 `~/.config/arch-expo/default/programs/`。详情见 `assets/README.md`。

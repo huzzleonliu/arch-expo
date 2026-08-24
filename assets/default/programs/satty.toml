@@ -1,0 +1,3 @@
+
+packages = ["satty"]
+xdg_dirs = ["satty"]

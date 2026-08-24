@@ -1,0 +1,3 @@
+
+packages = ["vim"]
+home_files = [".vimrc"]

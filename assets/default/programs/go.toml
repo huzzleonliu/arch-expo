@@ -1,0 +1,9 @@
+
+packages = ["go"]
+xdg_dirs = ["go"]
+
+[tree]
+dir_names = ["go"]
+
+[blacklist]
+components = ["telemetry"]

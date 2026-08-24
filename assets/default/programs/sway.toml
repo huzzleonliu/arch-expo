@@ -1,0 +1,3 @@
+
+packages = ["sway"]
+xdg_dirs = ["sway"]

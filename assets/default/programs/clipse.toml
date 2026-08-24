@@ -1,0 +1,10 @@
+
+packages = ["clipse", "clipse-git"]
+xdg_dirs = ["clipse"]
+
+[tree]
+dir_names = ["clipse"]
+
+[blacklist]
+components = ["tmp_files"]
+filenames = ["clipboard_history.json"]

@@ -1,0 +1,21 @@
+
+packages = [
+    "microsoft-edge",
+    "microsoft-edge-dev",
+    "microsoft-edge-beta",
+    "microsoft-edge-stable",
+]
+mode = "whitelist"
+
+[tree]
+dir_names = [
+    "microsoft-edge",
+    "microsoft-edge-dev",
+    "microsoft-edge-beta",
+    "microsoft-edge-stable",
+]
+dir_prefixes = ["microsoft-edge-"]
+
+[whitelist]
+filenames = ["Preferences", "Secure Preferences", "Bookmarks"]
+components = ["NativeMessagingHosts"]

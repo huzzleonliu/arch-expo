@@ -1,0 +1,9 @@
+
+packages = ["obs-studio"]
+xdg_dirs = ["obs-studio"]
+
+[tree]
+dir_names = ["obs-studio"]
+
+[blacklist]
+components = ["profiler_data", "rtmp-services", "obs-websocket"]

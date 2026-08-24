@@ -1,0 +1,216 @@
+# arch-expo 默认扫描规则（全局）
+#
+# 各程序规则在 default/programs/<程序>.toml（根表即该程序）。
+# 也可再拆 default/programs/<程序>/<字段>.toml，例如 blacklist.toml。
+# 点路径 programs.zsh.whitelist → zsh.toml 的 whitelist 字段，
+# 否则 zsh/whitelist.toml（整文件即该表）。
+# 以 _ 开头的路径是模板，不会载入。欢迎按程序拆文件提交 PR。
+#
+# 运行时还会合并：
+#   /usr/share/arch-expo/default.toml 与 default/programs/
+#   ~/.config/arch-expo/default.toml 与 default/programs/
+#
+# 用户名单见 assets/config/（运行时为 ~/.config/arch-expo/）
+#   config.toml 与 programs/。
+#
+# 判定顺序（单个文件）：
+#   1. 路径落在某程序 tree 且 mode = "whitelist"
+#      → 只保留该程序白名单命中的文件，其余全丢
+#   2. 路径落在某程序 tree 且 mode = "blacklist"
+#      → 命中该程序黑名单则丢
+#   3. 命中 [global.secrets] 或 [global.machine] 则丢
+#   4. 命中 [global.blacklist] 则丢
+#   5. 从 pacman mtree 比对「已改」时，还须命中 [global.whitelist]（像配置）
+#
+# 名单字段（白/黑名单共用，任一命中即可；all_of 为组内全中）：
+#   paths              完整路径相等
+#   path_prefixes      路径前缀
+#   path_contains      路径包含该子串
+#   path_suffixes      路径后缀（含扩展名）
+#   components         任意路径分量（目录或文件名）相等，忽略大小写
+#   component_contains 任意路径分量包含该子串，忽略大小写
+#   filenames          文件名相等，忽略大小写
+#   filename_contains  文件名包含该子串，忽略大小写
+#   filename_suffixes  文件名后缀
+#   filename_hex_json  true 时丢掉「≥16 位十六进制.json」（Electron 分区状态）
+#   all_of             组内所列条件同时成立
+
+# ---------------------------------------------------------------------------
+# 整体：扫描范围
+# ---------------------------------------------------------------------------
+
+[global.scan]
+# 去后缀后再和 ~/.config 目录名、程序 packages 比对
+pkg_name_suffixes = ["-git", "-bin", "-nightly", "-devel", "-debug"]
+
+# ~/.config 下这些名字不作为「有配置痕迹」的预勾选依据
+ignore_xdg_names = [
+    "dconf",
+    "gtk-3.0",
+    "gtk-4.0",
+    "pulse",
+    "systemd",
+    "ibus",
+    "enchant",
+    "goa",
+    "evolution",
+    "procps",
+    "user-tmpfiles.d",
+    "session",
+    "menus",
+    "autostart",
+]
+
+# 只跳过这些精确路径（不会把整棵 /etc 跳过）
+skip_system_exact = ["/etc", "/etc/"]
+
+# 这些前缀整棵不扫补集、也不当「包私有配置目录」
+skip_system_prefixes = [
+    "/etc/ssl",
+    "/etc/ca-certificates",
+    "/etc/pacman.d/gnupg",
+    "/etc/systemd",
+    "/etc/tpm2-tss",
+]
+
+# 多包装文件的 drop-in。不能因为某包 mtree 里出现过就把整棵算给它
+# （该包 system_dirs / /etc/<pkg> 仍可扫）
+shared_config_prefixes = [
+    "/etc/pam.d",
+    "/etc/profile.d",
+    "/etc/xdg",
+    "/etc/X11",
+    "/etc/sysctl.d",
+    "/etc/tmpfiles.d",
+    "/etc/modules-load.d",
+    "/etc/binfmt.d",
+    "/etc/kernel",
+    "/etc/udev",
+    "/etc/dbus-1",
+    "/etc/security",
+    "/etc/modprobe.d",
+    "/etc/NetworkManager",
+    "/etc/fonts/conf.d",
+    "/etc/skel",
+    "/usr/local/etc",
+]
+
+# 默认不勾选这些包：配置迁到新机器容易把会话/账号/系统服务弄乱。
+# config.toml 里 [programs.<包>.enable]=true 可强制勾选。
+[global.packages]
+blacklist = [
+    "dconf",
+    "libaccounts-glib",
+    "systemd",
+    "tpm2-tss",
+]
+
+# ---------------------------------------------------------------------------
+# 整体：白名单（mtree「已改」准入：必须像配置文件）
+# ---------------------------------------------------------------------------
+
+[global.whitelist]
+path_prefixes = ["/etc/", "/usr/local/etc/"]
+path_contains = ["/.config/", "/.local/share/"]
+path_suffixes = [
+    ".conf",
+    ".config",
+    ".toml",
+    ".json",
+    ".jsonc",
+    ".ini",
+    ".yaml",
+    ".yml",
+    ".lua",
+    ".css",
+]
+
+# ---------------------------------------------------------------------------
+# 整体：黑名单（运行时垃圾 / 缓存 / 备份）
+# ---------------------------------------------------------------------------
+
+[global.blacklist]
+path_contains = ["/.git/", ".bak."]
+path_suffixes = [".bak"]
+
+components = [
+    "crashpad",
+    "logs",
+    "log",
+    "tmp",
+    "temp",
+    "thumbnails",
+    "node_modules",
+    ".npm",
+    "blob_storage",
+    "local storage",
+    "session storage",
+    "indexeddb",
+    "webstorage",
+    "sharedstorage",
+    "shared dictionary",
+    "dictionaries",
+    "cookies",
+]
+component_contains = ["cache"]
+
+# Electron / 未知 Chromium 壳的运行时文件名（Chrome 家族走程序白名单，不会落到这里）
+filenames = [
+    "lazy-lock.json",
+    "cookies",
+    "cookies-journal",
+    "local state",
+    "preferences",
+    "transportsecurity",
+    "network persistent state",
+    "quota manager",
+    "quota manager-journal",
+    "quotamanager",
+    "quotamanager-journal",
+    "dips",
+    "sharedstorage",
+    "lockfile",
+]
+filename_suffixes = [".log", ".tmp", ".old", ".asar", ".bdic", "~"]
+filename_hex_json = true
+
+# ---------------------------------------------------------------------------
+# 整体：密钥（永不打包）
+# ---------------------------------------------------------------------------
+
+[global.secrets]
+path_contains = [
+    "/NetworkManager/system-connections/",
+    "/ssh_host_",
+]
+filenames = [
+    "ai-api.zsh",
+    "shadow",
+    "gshadow",
+    "crypttab",
+    "login data",
+    "login data for account",
+    "cookies",
+    "extension cookies",
+]
+filename_contains = ["secret", "credential", "token"]
+filename_suffixes = [".key", ".pem"]
+
+[[global.secrets.all_of]]
+path_contains = ["/etc/ssh/", "host"]
+
+# ---------------------------------------------------------------------------
+# 整体：机器相关（换机无意义）
+# ---------------------------------------------------------------------------
+
+[global.machine]
+paths = [
+    "/etc/machine-id",
+    "/etc/hostname",
+    "/etc/resolv.conf",
+    "/etc/mtab",
+    "/etc/kernel/cmdline",
+]
+path_prefixes = ["/etc/systemd/", "/etc/tpm2-tss/"]
+path_contains = ["/ssh_host_"]
+path_suffixes = [".pacnew", ".pacsave"]

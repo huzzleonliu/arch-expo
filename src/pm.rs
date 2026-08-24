@@ -63,8 +63,10 @@ impl PackageManager {
         let foreign = query_pairs(&self.pacman, &["-Qm"])?;
         let all = query_pairs(&self.pacman, &["-Q"])?;
 
-        let explicit_names: std::collections::HashSet<_> = explicit.iter().map(|(n, _)| n.clone()).collect();
-        let foreign_names: std::collections::HashSet<_> = foreign.iter().map(|(n, _)| n.clone()).collect();
+        let explicit_names: std::collections::HashSet<_> =
+            explicit.iter().map(|(n, _)| n.clone()).collect();
+        let foreign_names: std::collections::HashSet<_> =
+            foreign.iter().map(|(n, _)| n.clone()).collect();
 
         Ok(all
             .into_iter()
@@ -97,7 +99,8 @@ impl PackageManager {
 }
 
 /// 本地 pacman 库：包名 → 硬依赖 / 可选依赖（只含已解析的包名，不含 .so）。
-pub fn load_local_dep_graph() -> Result<(HashMap<String, Vec<String>>, HashMap<String, Vec<String>>)> {
+pub fn load_local_dep_graph() -> Result<(HashMap<String, Vec<String>>, HashMap<String, Vec<String>>)>
+{
     let root = Path::new("/var/lib/pacman/local");
     let mut hard = HashMap::new();
     let mut opt = HashMap::new();
@@ -117,9 +120,7 @@ pub fn load_local_dep_graph() -> Result<(HashMap<String, Vec<String>>, HashMap<S
 }
 
 fn section_first(text: &str, key: &str) -> Option<String> {
-    section_lines(text, key)
-        .into_iter()
-        .find(|l| !l.is_empty())
+    section_lines(text, key).into_iter().find(|l| !l.is_empty())
 }
 
 fn section_deps(text: &str, key: &str) -> Vec<String> {
@@ -204,7 +205,10 @@ mod tests {
     #[test]
     fn strip_dep_atom_parses_constraints() {
         assert_eq!(strip_dep_atom("zsh>=5.9").as_deref(), Some("zsh"));
-        assert_eq!(strip_dep_atom("foo: optional helper").as_deref(), Some("foo"));
+        assert_eq!(
+            strip_dep_atom("foo: optional helper").as_deref(),
+            Some("foo")
+        );
         assert_eq!(strip_dep_atom("libfoo.so=3-64"), None);
         assert_eq!(strip_dep_atom("glibc"), Some("glibc".into()));
     }

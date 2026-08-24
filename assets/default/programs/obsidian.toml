@@ -1,0 +1,10 @@
+
+# Electron 应用：包名对得上 ~/.config/<pkg> 就会扫；运行时文件走全局黑名单。
+packages = ["obsidian"]
+xdg_dirs = ["obsidian"]
+
+[tree]
+dir_names = ["obsidian"]
+
+[blacklist]
+filenames = ["id", "obsidian.json"]

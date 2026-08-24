@@ -1,0 +1,3 @@
+
+packages = ["foot"]
+xdg_dirs = ["foot"]

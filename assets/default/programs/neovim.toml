@@ -1,0 +1,3 @@
+
+packages = ["neovim", "nvim"]
+xdg_dirs = ["nvim"]

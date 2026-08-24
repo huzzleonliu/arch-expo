@@ -1,0 +1,3 @@
+
+packages = ["river"]
+xdg_dirs = ["river"]

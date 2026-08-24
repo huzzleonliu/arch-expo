@@ -1,0 +1,4 @@
+# 插件目录会由 plugins.zsh 再拉，不打包克隆体
+# 本文件对应 programs.zsh.blacklist（整文件即该表）
+components = ["plugins"]
+filenames = [".zcompdump", ".histfile"]

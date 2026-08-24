@@ -1,0 +1,3 @@
+
+packages = ["niri"]
+xdg_dirs = ["niri"]

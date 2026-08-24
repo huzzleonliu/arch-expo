@@ -6,7 +6,9 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result};
 use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use crossterm::execute;
-use crossterm::terminal::{disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen};
+use crossterm::terminal::{
+    disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen,
+};
 use ratatui::backend::CrosstermBackend;
 use ratatui::Terminal;
 
@@ -74,7 +76,10 @@ impl App {
         Ok(Self {
             should_quit: false,
             screen: Screen::Wizard,
-            status: "填写元数据，Enter 下一项，Ctrl+S 进入下一步。".into(),
+            status: match crate::cfg::ensure_user_examples() {
+                Ok(()) => "填写元数据，Enter 下一项，Ctrl+S 进入下一步。".into(),
+                Err(e) => format!("填写元数据。写出配置示例失败：{e}"),
+            },
             meta,
             wizard_focus: 0,
             wizard_fields,
@@ -209,13 +214,15 @@ impl App {
                     Ok(list) => {
                         let xdg = crate::diff::collect_xdg_stems();
                         let dots = crate::diff::home_dotfile_packages();
+                        let user_list = crate::list::load().ok().flatten();
                         self.packages = list
                             .into_iter()
                             .map(|pkg| {
-                                let checked = crate::diff::should_precheck_package(
+                                let checked = crate::diff::package_should_check(
                                     &pkg.name,
                                     &xdg,
                                     &dots,
+                                    user_list.as_ref(),
                                 );
                                 PkgRow { pkg, checked }
                             })
@@ -223,10 +230,14 @@ impl App {
                         self.packages.sort_by(|a, b| a.pkg.name.cmp(&b.pkg.name));
                         self.pm = Some(pm);
                         self.screen = Screen::Packages;
-                        let n = self.checked_count();
-                        self.status = format!(
-                            "已按 ~/.config 与点文件勾选 {n} 个包。c 再按配置勾选，e 改勾显式安装。"
-                        );
+                        if let Err(e) = self.sync_list_enables() {
+                            self.status = format!("已装包已列出，但写入 config.toml 失败：{e}");
+                        } else {
+                            let n = self.checked_count();
+                            self.status = format!(
+                                "已按配置痕迹与 config.toml 勾选 {n} 个包（已同步勾选项到 config.toml）。c 再按配置勾选，e 改勾显式安装。"
+                            );
+                        }
                     }
                     Err(e) => self.status = format!("读取已装包失败：{e}"),
                 }
@@ -315,9 +326,12 @@ impl App {
             KeyCode::Enter => {
                 if self.checked_pkgs().is_empty() {
                     self.status = "请至少勾选一个包。".into();
+                } else if let Err(e) = self.sync_list_enables() {
+                    self.status = format!("同步 config.toml 失败：{e}");
                 } else {
                     self.screen = Screen::Scanning;
-                    self.status = "正在扫描勾选包及其有配置痕迹的依赖，并展开 Include/source 链…".into();
+                    self.status =
+                        "正在扫描勾选包及其有配置痕迹的依赖，并展开 Include/source 链…".into();
                 }
             }
             _ => {}
@@ -381,13 +395,13 @@ impl App {
                 self.screen = Screen::Diffs;
                 self.status = if extra > 0 {
                     format!(
-                        "发现 {} 处改动（另扫了 {} 个有配置痕迹的依赖包）。空格勾选，Enter 进入构建确认。",
+                        "发现 {} 处改动（另扫了 {} 个有配置痕迹的依赖包）。列表已写到桌面 arch-expo-scan.txt。空格勾选，Enter 进入构建确认。",
                         self.changes.len(),
                         extra
                     )
                 } else {
                     format!(
-                        "发现 {} 处改动。空格勾选，Enter 进入构建确认。",
+                        "发现 {} 处改动。列表已写到桌面 arch-expo-scan.txt。空格勾选，Enter 进入构建确认。",
                         self.changes.len()
                     )
                 };
@@ -400,10 +414,7 @@ impl App {
         Ok(())
     }
 
-    fn run_export(
-        &mut self,
-        terminal: &mut Terminal<CrosstermBackend<io::Stdout>>,
-    ) -> Result<()> {
+    fn run_export(&mut self, terminal: &mut Terminal<CrosstermBackend<io::Stdout>>) -> Result<()> {
         disable_raw_mode()?;
         execute!(io::stdout(), LeaveAlternateScreen)?;
         terminal.show_cursor()?;
@@ -497,13 +508,35 @@ impl App {
     fn apply_config_precheck(&mut self) {
         let xdg = crate::diff::collect_xdg_stems();
         let dots = crate::diff::home_dotfile_packages();
+        let user_list = crate::list::load().ok().flatten();
         for row in &mut self.packages {
-            row.checked = crate::diff::should_precheck_package(&row.pkg.name, &xdg, &dots);
+            row.checked =
+                crate::diff::package_should_check(&row.pkg.name, &xdg, &dots, user_list.as_ref());
         }
-        self.status = format!(
-            "已按 ~/.config 与点文件勾选 {} 个包。",
-            self.checked_count()
-        );
+        match self.sync_list_enables() {
+            Ok(()) => {
+                self.status = format!(
+                    "已按配置痕迹与 config.toml 勾选 {} 个包。",
+                    self.checked_count()
+                );
+            }
+            Err(e) => {
+                self.status = format!("已勾选，但写入 config.toml 失败：{e}");
+            }
+        }
+    }
+
+    fn sync_list_enables(&self) -> Result<()> {
+        let xdg = crate::diff::collect_xdg_stems();
+        let dots = crate::diff::home_dotfile_packages();
+        let states: Vec<(&str, bool)> = self
+            .packages
+            .iter()
+            .map(|row| (row.pkg.name.as_str(), row.checked))
+            .collect();
+        crate::list::sync_package_enables(&states, |pkg| {
+            crate::diff::should_precheck_package(pkg, &xdg, &dots)
+        })
     }
 
     fn set_filtered_checked(&mut self, checked: bool) -> usize {

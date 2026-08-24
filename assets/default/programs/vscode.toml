@@ -1,0 +1,3 @@
+
+packages = ["code", "code-oss", "visual-studio-code", "visual-studio-code-bin"]
+xdg_dirs = ["Code", "Code - OSS"]

@@ -1,0 +1,4 @@
+
+packages = ["fish"]
+xdg_dirs = ["fish"]
+system_dirs = ["/etc/fish"]

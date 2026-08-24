@@ -1,0 +1,3 @@
+
+packages = ["xdg-desktop-portal", "xdg-desktop-portal-hyprland"]
+xdg_dirs = ["xdg-desktop-portal"]

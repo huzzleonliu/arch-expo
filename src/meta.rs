@@ -36,7 +36,10 @@ impl Default for Metadata {
 impl Metadata {
     pub fn validate(&self) -> Result<()> {
         if !valid_pkgname(&self.repo_name) {
-            bail!("仓库名 {:?} 不是合法 pkgname（仅 a-z 0-9 @._+-）", self.repo_name);
+            bail!(
+                "仓库名 {:?} 不是合法 pkgname（仅 a-z 0-9 @._+-）",
+                self.repo_name
+            );
         }
         if !valid_pkgname(&self.prefix) {
             bail!("包名前缀 {:?} 不是合法 pkgname", self.prefix);
@@ -65,21 +68,28 @@ pub fn sanitize_pkg_fragment(name: &str) -> String {
         .to_ascii_lowercase()
         .chars()
         .map(|c| {
-            if c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '@' | '.' | '_' | '+' | '-') {
+            if c.is_ascii_lowercase()
+                || c.is_ascii_digit()
+                || matches!(c, '@' | '.' | '_' | '+' | '-')
+            {
                 c
             } else {
                 '-'
             }
         })
         .collect();
-    if s.is_empty() { "pkg".into() } else { s }
+    if s.is_empty() {
+        "pkg".into()
+    } else {
+        s
+    }
 }
 
 pub fn valid_pkgname(name: &str) -> bool {
     !name.is_empty()
-        && name
-            .chars()
-            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '@' | '.' | '_' | '+' | '-'))
+        && name.chars().all(|c| {
+            c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '@' | '.' | '_' | '+' | '-')
+        })
 }
 
 #[cfg(test)]

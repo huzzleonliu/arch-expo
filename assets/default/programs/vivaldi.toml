@@ -1,0 +1,12 @@
+
+packages = ["vivaldi", "vivaldi-ffmpeg-codecs"]
+xdg_dirs = ["vivaldi"]
+mode = "whitelist"
+
+[tree]
+dir_names = ["vivaldi"]
+dir_prefixes = ["vivaldi-"]
+
+[whitelist]
+filenames = ["Preferences", "Secure Preferences", "Bookmarks"]
+components = ["NativeMessagingHosts"]

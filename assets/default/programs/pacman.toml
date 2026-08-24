@@ -1,0 +1,3 @@
+
+packages = ["pacman"]
+system_dirs = ["/etc/pacman.d"]

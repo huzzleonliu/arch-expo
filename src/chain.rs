@@ -185,7 +185,9 @@ fn file_matches_mtree(local_dir: &Path, abs: &Path) -> Result<bool> {
         return Ok(false);
     };
     for line in dec.lines() {
-        if !line.starts_with(&needle) && !line.split_whitespace().next().is_some_and(|p| p == needle) {
+        if !line.starts_with(&needle)
+            && !line.split_whitespace().next().is_some_and(|p| p == needle)
+        {
             // mtree 路径可能是 ./etc/foo
             if !line.contains(&rel.display().to_string()) {
                 continue;

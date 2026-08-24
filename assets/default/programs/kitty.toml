@@ -1,0 +1,3 @@
+
+packages = ["kitty"]
+xdg_dirs = ["kitty"]

@@ -1,0 +1,3 @@
+
+packages = ["mako"]
+xdg_dirs = ["mako"]

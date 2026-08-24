@@ -1,0 +1,26 @@
+# 新程序扫描规则模板。复制为 default/programs/<程序>.toml 后提交 PR。
+# 文件名即程序名；根表就是 [programs.<名>]，不必再包一层。
+# 以 _ 开头的文件不会载入。
+#
+# 点路径：programs.<名>.blacklist
+#   → 本文件的 [blacklist]
+#   → 或 default/programs/<名>/blacklist.toml（整文件即该表）
+
+packages = ["example"]
+xdg_dirs = ["example"]
+# system_dirs = ["/etc/example"]
+# home_files = [".examplerc"]
+# collect_home_files = true
+# mode = "blacklist"  # 或 "whitelist"：树内默认全丢，只留 whitelist
+
+# [tree]
+# dir_names = ["example"]
+# dir_prefixes = ["example-"]
+# nested = false
+
+# [blacklist]
+# components = ["cache"]
+# filenames = ["history"]
+
+# [whitelist]
+# filenames = ["config"]

@@ -1,0 +1,19 @@
+
+# Cursor：只留真正的编辑器/CLI 配置。User 下大量是窗口状态、检索库和对话索引。
+packages = ["cursor", "cursor-bin"]
+xdg_dirs = ["cursor", "Cursor"]
+
+[tree]
+dir_names = ["cursor", ".cursor"]
+
+[blacklist]
+components = [
+    "chats",
+    "projects",              # ~/.cursor/projects：按工作区存的 agent 记录
+    "workspaceStorage",      # 每窗口 state.vscdb
+    "globalStorage",         # 对话索引、OAuth、agent-worker
+    "History",               # 本地文件编辑历史
+    "Backups",
+    "sentry",
+]
+filenames = ["auth.json", "machineid", "languagepacks.json"]

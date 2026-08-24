@@ -1,0 +1,12 @@
+
+packages = ["chromium", "ungoogled-chromium"]
+xdg_dirs = ["chromium"]
+mode = "whitelist"
+
+[tree]
+dir_names = ["chromium"]
+dir_prefixes = ["chromium-"]
+
+[whitelist]
+filenames = ["Preferences", "Secure Preferences", "Bookmarks"]
+components = ["NativeMessagingHosts"]

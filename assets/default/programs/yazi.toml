@@ -1,0 +1,3 @@
+
+packages = ["yazi"]
+xdg_dirs = ["yazi"]

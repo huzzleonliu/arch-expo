@@ -27,9 +27,11 @@ pub fn draw(f: &mut Frame, app: &mut App) {
         Screen::Diffs => draw_diffs(f, chunks[1], app),
         Screen::Confirm => draw_confirm(f, chunks[1], app),
         Screen::Exporting => {
-            let p = Paragraph::new("即将退出全屏，在普通终端显示 makepkg 日志。\n若构建需要密码，可直接输入。")
-                .block(Block::default().borders(Borders::ALL).title("导出"))
-                .wrap(Wrap { trim: true });
+            let p = Paragraph::new(
+                "即将退出全屏，在普通终端显示 makepkg 日志。\n若构建需要密码，可直接输入。",
+            )
+            .block(Block::default().borders(Borders::ALL).title("导出"))
+            .wrap(Wrap { trim: true });
             f.render_widget(p, chunks[1]);
         }
         Screen::Done => draw_done(f, chunks[1], app),
@@ -51,13 +53,23 @@ fn draw_header(f: &mut Frame, area: Rect, app: &App) {
         .map(|p| format!("助手 {}", p.helper.as_str()))
         .unwrap_or_else(|| "尚未探测包管理器".into());
     let title = Paragraph::new(vec![Line::from(vec![
-        Span::styled(" arch-expo ", Style::default().fg(Color::Black).bg(Color::Cyan).add_modifier(Modifier::BOLD)),
+        Span::styled(
+            " arch-expo ",
+            Style::default()
+                .fg(Color::Black)
+                .bg(Color::Cyan)
+                .add_modifier(Modifier::BOLD),
+        ),
         Span::raw("  "),
         Span::styled(step, Style::default().fg(Color::Cyan)),
         Span::raw("  "),
         Span::styled(pm, Style::default().fg(Color::DarkGray)),
     ])])
-    .block(Block::default().borders(Borders::ALL).title("本机包 + 配置 → Arch 仓库"));
+    .block(
+        Block::default()
+            .borders(Borders::ALL)
+            .title("本机包 + 配置 → Arch 仓库"),
+    );
     f.render_widget(title, area);
 }
 
@@ -65,7 +77,9 @@ fn draw_status(f: &mut Frame, area: Rect, app: &App) {
     let help = match app.screen {
         Screen::Wizard => "Tab 切换字段  Enter 下一项/完成  Ctrl+S 确认  Ctrl+C 退出",
         Screen::Packages if app.searching => "输入关键字  Enter 结束搜索  Esc 清空",
-        Screen::Packages => "a 全选  n 全不选  空格单项  c 按配置  e 显式安装  / 搜索  Tab 过滤  Enter 扫描",
+        Screen::Packages => {
+            "a 全选  n 全不选  空格单项  c 按配置  e 显式安装  / 搜索  Tab 过滤  Enter 扫描"
+        }
         Screen::Scanning => "扫描中，进度见上方",
         Screen::Exporting => "即将离开全屏显示构建日志",
         Screen::Diffs => "j/k 移动  空格勾选  a 反选  Enter 确认  Esc 返回",
@@ -83,12 +97,17 @@ fn draw_status(f: &mut Frame, area: Rect, app: &App) {
 }
 
 fn draw_wizard(f: &mut Frame, area: Rect, app: &App) {
-    let mut lines = vec![Line::from("初始化：这些字段会写进生成的 PKGBUILD 与 pacman 源。"), Line::from("")];
+    let mut lines = vec![
+        Line::from("初始化：这些字段会写进生成的 PKGBUILD 与 pacman 源。"),
+        Line::from(""),
+    ];
     for (i, (label, value)) in app.wizard_fields.iter().enumerate() {
         let focused = i == app.wizard_focus;
         let marker = if focused { ">" } else { " " };
         let style = if focused {
-            Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD)
+            Style::default()
+                .fg(Color::Yellow)
+                .add_modifier(Modifier::BOLD)
         } else {
             Style::default()
         };
@@ -193,7 +212,11 @@ pub fn draw_scan_progress(f: &mut Frame, p: &ScanProgress, elapsed: std::time::D
             Style::default().fg(Color::DarkGray),
         ),
     ]))
-    .block(Block::default().borders(Borders::ALL).title("本机包 + 配置 → Arch 仓库"));
+    .block(
+        Block::default()
+            .borders(Borders::ALL)
+            .title("本机包 + 配置 → Arch 仓库"),
+    );
     f.render_widget(header, chunks[0]);
 
     let ratio = if p.total == 0 {
@@ -304,7 +327,11 @@ fn draw_diffs(f: &mut Frame, area: Rect, app: &mut App) {
 }
 
 fn draw_confirm(f: &mut Frame, area: Rect, app: &App) {
-    let build = if app.do_build { "是（立刻 makepkg + repo-add）" } else { "否（只写源码树）" };
+    let build = if app.do_build {
+        "是（立刻 makepkg + repo-add）"
+    } else {
+        "否（只写源码树）"
+    };
     let out = crate::privfs::normalize_output_dir(&app.meta.output_dir.to_string_lossy());
     let note = if out != app.meta.output_dir {
         format!("\n（将纠正为 {}）", out.display())

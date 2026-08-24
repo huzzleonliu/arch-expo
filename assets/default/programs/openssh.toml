@@ -1,0 +1,3 @@
+
+packages = ["openssh"]
+system_dirs = ["/etc/ssh"]

@@ -1,0 +1,21 @@
+
+# ---------------------------------------------------------------------------
+# Chromium 家族：树内默认全丢，只留设置 / 书签 / Native Messaging
+# ---------------------------------------------------------------------------
+
+packages = [
+    "google-chrome",
+    "google-chrome-stable",
+    "google-chrome-beta",
+    "google-chrome-dev",
+]
+xdg_dirs = ["google-chrome"]
+mode = "whitelist"
+
+[tree]
+dir_names = ["google-chrome", "chrome"]
+dir_prefixes = ["google-chrome-"]
+
+[whitelist]
+filenames = ["Preferences", "Secure Preferences", "Bookmarks"]
+components = ["NativeMessagingHosts"]

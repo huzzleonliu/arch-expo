@@ -1,0 +1,3 @@
+
+packages = ["neovide"]
+xdg_dirs = ["neovide"]

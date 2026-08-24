@@ -43,8 +43,7 @@ pub fn write_repo(
     fs::create_dir_all(root.join("scripts")).with_context(|| "创建 scripts")?;
     fs::create_dir_all(root.join("repo/x86_64")).with_context(|| "创建 repo/x86_64")?;
 
-    fs::write(root.join("common/apply-lib.sh"), APPLY_LIB)
-        .with_context(|| "写入 apply-lib.sh")?;
+    fs::write(root.join("common/apply-lib.sh"), APPLY_LIB).with_context(|| "写入 apply-lib.sh")?;
 
     let mut groups: BTreeMap<String, Vec<&FileChange>> = BTreeMap::new();
     for ch in changes.iter().filter(|c| c.selected) {
@@ -64,8 +63,7 @@ pub fn write_repo(
         let pkgname = meta.overlay_pkgname(origin);
         let cfg_dir = root.join("pkgbuilds").join(&pkgname);
         let files_dir = cfg_dir.join("files");
-        fs::create_dir_all(&files_dir)
-            .with_context(|| format!("创建 {}", files_dir.display()))?;
+        fs::create_dir_all(&files_dir).with_context(|| format!("创建 {}", files_dir.display()))?;
 
         let mut manifest = Vec::new();
         for ch in files {
@@ -80,8 +78,7 @@ pub fn write_repo(
                 }
             };
             if let Some(parent) = dest.parent() {
-                fs::create_dir_all(parent)
-                    .with_context(|| format!("创建 {}", parent.display()))?;
+                fs::create_dir_all(parent).with_context(|| format!("创建 {}", parent.display()))?;
             }
             match crate::privfs::copy_file(&ch.path, &dest) {
                 Ok(()) => {}
@@ -111,7 +108,12 @@ pub fn write_repo(
         write_install_file(&cfg_dir.join(format!("{pkgname}.install")), &pkgname)?;
         let origin_dep = (origin != Metadata::extra_overlay_key()).then_some(origin.as_str());
         let sig = content_signature(&files_dir, &manifest);
-        let pkgrel = next_pkgrel(&cfg_dir.join("PKGBUILD"), &meta.pkgver, &sig, &cfg_dir.join(".expo-sig"));
+        let pkgrel = next_pkgrel(
+            &cfg_dir.join("PKGBUILD"),
+            &meta.pkgver,
+            &sig,
+            &cfg_dir.join(".expo-sig"),
+        );
         write_overlay_pkgbuild(
             &cfg_dir.join("PKGBUILD"),
             meta,
@@ -124,7 +126,9 @@ pub fn write_repo(
         overlay_names.push(pkgname);
     }
 
-    let old_unified = root.join("pkgbuilds").join(format!("{}-configs", meta.prefix));
+    let old_unified = root
+        .join("pkgbuilds")
+        .join(format!("{}-configs", meta.prefix));
     if old_unified.exists() {
         fs::remove_dir_all(&old_unified).ok();
     }
@@ -135,13 +139,7 @@ pub fn write_repo(
     let snippet_sh = PACMAN_SNIPPET_SH.replace("__REPO_NAME__", &meta.repo_name);
     write_exec(&root.join("scripts/build-repo.sh"), &build_sh)?;
     write_exec(&root.join("scripts/print-pacman-snippet.sh"), &snippet_sh)?;
-    write_readme(
-        &root,
-        meta,
-        selected_pkgs.len(),
-        packed,
-        &overlay_names,
-    )?;
+    write_readme(&root, meta, selected_pkgs.len(), packed, &overlay_names)?;
 
     let mut built = false;
     let mut message = format!(
@@ -278,7 +276,10 @@ fn stash_rel(abs: &Path) -> String {
     let abs = crate::privfs::normalize_path(abs);
     let home = crate::privfs::real_home();
     if let Ok(rest) = abs.strip_prefix(&home) {
-        return PathBuf::from("home").join(rest).to_string_lossy().replace('\\', "/");
+        return PathBuf::from("home")
+            .join(rest)
+            .to_string_lossy()
+            .replace('\\', "/");
     }
     abs.strip_prefix("/")
         .unwrap_or(&abs)
@@ -471,7 +472,11 @@ fn write_meta_pkgbuild(
     )?;
     let sig = format!(
         "{}\n{}",
-        selected.iter().map(|p| p.name.as_str()).collect::<Vec<_>>().join("\n"),
+        selected
+            .iter()
+            .map(|p| p.name.as_str())
+            .collect::<Vec<_>>()
+            .join("\n"),
         overlays.join("\n")
     );
     let pkgrel = next_pkgrel(
@@ -696,14 +701,23 @@ mod tests {
 
         write_repo(&meta, &pkgs, &changes, false).unwrap();
         let zsh_pb = fs::read_to_string(pb.join("arch-expo-zsh/PKGBUILD")).unwrap();
-        assert!(zsh_pb.contains("pkgrel=1"), "unchanged overlay must keep pkgrel");
+        assert!(
+            zsh_pb.contains("pkgrel=1"),
+            "unchanged overlay must keep pkgrel"
+        );
 
         fs::write(&zsh_rc, "zshrc changed\n").unwrap();
         write_repo(&meta, &pkgs, &changes, false).unwrap();
         let zsh_pb = fs::read_to_string(pb.join("arch-expo-zsh/PKGBUILD")).unwrap();
-        assert!(zsh_pb.contains("pkgrel=2"), "changed overlay must bump pkgrel");
+        assert!(
+            zsh_pb.contains("pkgrel=2"),
+            "changed overlay must bump pkgrel"
+        );
         let extra_pb = fs::read_to_string(pb.join("arch-expo-extra/PKGBUILD")).unwrap();
-        assert!(extra_pb.contains("pkgrel=1"), "untouched overlay must keep pkgrel");
+        assert!(
+            extra_pb.contains("pkgrel=1"),
+            "untouched overlay must keep pkgrel"
+        );
 
         let _ = fs::remove_dir_all(&root);
     }
@@ -718,7 +732,10 @@ mod tests {
         fs::write(dir.join(".expo-sig"), "old").unwrap();
         assert_eq!(next_pkgrel(&pb, "0.2.0", "new", &dir.join(".expo-sig")), 1);
         assert_eq!(next_pkgrel(&pb, "0.1.0", "old", &dir.join(".expo-sig")), 4);
-        assert_eq!(next_pkgrel(&pb, "0.1.0", "changed", &dir.join(".expo-sig")), 5);
+        assert_eq!(
+            next_pkgrel(&pb, "0.1.0", "changed", &dir.join(".expo-sig")),
+            5
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 }

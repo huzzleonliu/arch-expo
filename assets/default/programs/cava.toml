@@ -1,0 +1,9 @@
+
+packages = ["cava"]
+xdg_dirs = ["cava"]
+
+[tree]
+dir_names = ["cava"]
+
+[blacklist]
+components = ["shaders"]

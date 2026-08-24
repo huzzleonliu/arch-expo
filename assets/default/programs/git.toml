@@ -1,0 +1,4 @@
+
+packages = ["git"]
+xdg_dirs = ["git"]
+home_files = [".gitconfig"]

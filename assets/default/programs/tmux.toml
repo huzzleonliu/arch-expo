@@ -1,0 +1,4 @@
+
+packages = ["tmux"]
+xdg_dirs = ["tmux"]
+home_files = [".tmux.conf"]

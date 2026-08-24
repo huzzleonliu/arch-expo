@@ -1,0 +1,3 @@
+
+packages = ["alacritty"]
+xdg_dirs = ["alacritty"]

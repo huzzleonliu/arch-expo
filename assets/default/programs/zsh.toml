@@ -1,0 +1,8 @@
+packages = ["zsh"]
+xdg_dirs = ["zsh"]
+system_dirs = ["/etc/zsh"]
+home_files = [".zshrc", ".zshenv", ".zprofile", ".zlogin"]
+collect_home_files = true
+
+[tree]
+dir_names = ["zsh"]

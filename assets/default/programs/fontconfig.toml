@@ -1,0 +1,4 @@
+
+packages = ["fontconfig"]
+xdg_dirs = ["fontconfig"]
+system_dirs = ["/etc/fonts"]

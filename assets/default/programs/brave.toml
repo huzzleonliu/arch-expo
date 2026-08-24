@@ -1,0 +1,12 @@
+
+packages = ["brave", "brave-bin", "brave-browser"]
+xdg_dirs = ["BraveSoftware"]
+mode = "whitelist"
+
+[tree]
+dir_names = ["BraveSoftware", "brave"]
+nested = true
+
+[whitelist]
+filenames = ["Preferences", "Secure Preferences", "Bookmarks"]
+components = ["NativeMessagingHosts"]

@@ -1,0 +1,3 @@
+
+packages = ["waypaper"]
+xdg_dirs = ["waypaper"]

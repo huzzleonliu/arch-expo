@@ -1,0 +1,4 @@
+
+packages = ["bash"]
+system_dirs = ["/etc/bash"]
+home_files = [".bashrc", ".bash_profile"]

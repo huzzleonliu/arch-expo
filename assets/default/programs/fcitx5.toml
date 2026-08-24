@@ -1,0 +1,3 @@
+
+packages = ["fcitx5", "fcitx5-rime", "fcitx5-configtool"]
+xdg_dirs = ["fcitx5"]

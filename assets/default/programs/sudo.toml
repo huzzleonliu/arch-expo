@@ -1,0 +1,3 @@
+
+packages = ["sudo"]
+system_dirs = ["/etc/sudoers.d"]
