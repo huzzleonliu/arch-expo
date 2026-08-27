@@ -22,7 +22,7 @@ impl Default for Metadata {
         let home = crate::privfs::real_home();
         let user = crate::privfs::real_user();
         Self {
-            repo_name: "myrepo".into(),
+            repo_name: "my-config-repo".into(),
             maintainer: user.clone(),
             url: format!("https://github.com/{user}/arch-expo"),
             pkgver: "0.1.0".into(),

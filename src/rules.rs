@@ -506,6 +506,8 @@ mod tests {
         assert_eq!(r.canonical_package("neovide"), "neovide");
         assert!(r.is_package_blacklisted("dconf"));
         assert!(r.is_package_blacklisted("libaccounts-glib"));
+        assert!(r.is_package_blacklisted("pipewire-jack"));
+        assert!(r.is_package_blacklisted("pacman"));
         assert!(!r.is_package_blacklisted("zsh"));
     }
 }

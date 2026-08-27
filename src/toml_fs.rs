@@ -405,7 +405,10 @@ mod tests {
     #[test]
     fn nested_main_uses_sibling_programs() {
         let s = src(&[
-            ("config/config.toml", "[packages]\nblacklist = [\"dconf\"]\n"),
+            (
+                "config/config.toml",
+                "[packages]\nblacklist = [\"dconf\"]\n",
+            ),
             ("config/programs/zsh.toml", "enable = true\n"),
         ]);
         let doc = resolve_tree(&s, "config/config.toml").unwrap();

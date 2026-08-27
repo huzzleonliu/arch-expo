@@ -95,7 +95,8 @@ shared_config_prefixes = [
     "/usr/local/etc",
 ]
 
-# 默认不勾选这些包：配置迁到新机器容易把会话/账号/系统服务弄乱。
+# 默认不勾选这些包：迁到新机器容易把会话/账号/系统服务或发行版栈弄乱。
+# 它们的配置仍可被依赖扫描带走，但不会成为元包硬依赖（除非 enable=true）。
 # config.toml 里 [programs.<包>.enable]=true 可强制勾选。
 [global.packages]
 blacklist = [
@@ -103,6 +104,16 @@ blacklist = [
     "libaccounts-glib",
     "systemd",
     "tpm2-tss",
+    "pacman",
+    "pipewire-jack",
+    "jack2",
+    "jack2-dbus",
+    "lib32-jack2",
+    "lib32-pipewire-jack",
+    "sddm",
+    "gdm",
+    "lightdm",
+    "greetd",
 ]
 
 # ---------------------------------------------------------------------------

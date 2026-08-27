@@ -40,8 +40,7 @@ pub fn user_config_dir() -> PathBuf {
 /// 把内置示例写到用户配置目录（不覆盖已有 config.toml / list.toml）。
 pub fn ensure_user_examples() -> Result<()> {
     let dir = user_config_dir();
-    fs::create_dir_all(dir.join("programs"))
-        .with_context(|| format!("创建 {}", dir.display()))?;
+    fs::create_dir_all(dir.join("programs")).with_context(|| format!("创建 {}", dir.display()))?;
     fs::create_dir_all(dir.join("default/programs"))?;
 
     if let Some(text) = embedded("config/programs/_example.toml") {

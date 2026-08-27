@@ -1,6 +1,6 @@
 //! 探测 pacman / yay / paru，并查询本机已装包。
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -76,6 +76,24 @@ impl PackageManager {
                 name,
                 version,
             })
+            .collect())
+    }
+
+    /// 所有已启用同步仓库中的包名（`pacman -Slq`），不含 AUR / 包组。
+    pub fn list_syncdb_names(&self) -> Result<HashSet<String>> {
+        let out = Command::new(&self.pacman)
+            .args(["-Slq"])
+            .output()
+            .context("pacman -Slq")?;
+        if !out.status.success() {
+            let err = String::from_utf8_lossy(&out.stderr);
+            bail!("pacman -Slq 失败: {err}");
+        }
+        let stdout = String::from_utf8(out.stdout).context("pacman -Slq 输出不是 UTF-8")?;
+        Ok(stdout
+            .lines()
+            .filter(|l| !l.is_empty())
+            .map(|s| s.to_string())
             .collect())
     }
 

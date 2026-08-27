@@ -1,5 +1,6 @@
 //! TUI 状态机：向导 → 勾选包 → 扫描差异 → 审查文件 → 写出仓库。
 
+use std::collections::HashSet;
 use std::io::{self, stdout, Write};
 use std::time::{Duration, Instant};
 
@@ -427,7 +428,17 @@ impl App {
         println!("makepkg 日志会直接显示在这里；若要 sudo 密码也可在此输入。");
         println!();
         let selected = self.checked_pkgs();
-        match write_repo(&self.meta, &selected, &self.changes, self.do_build) {
+        let syncdb = match &self.pm {
+            Some(pm) => pm.list_syncdb_names().unwrap_or_else(|_| {
+                self.packages
+                    .iter()
+                    .filter(|r| !r.pkg.foreign)
+                    .map(|r| r.pkg.name.clone())
+                    .collect()
+            }),
+            None => HashSet::new(),
+        };
+        match write_repo(&self.meta, &selected, &self.changes, &syncdb, self.do_build) {
             Ok(res) => {
                 println!();
                 println!("{}", res.message);

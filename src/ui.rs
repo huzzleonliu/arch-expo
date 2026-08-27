@@ -339,13 +339,14 @@ fn draw_confirm(f: &mut Frame, area: Rect, app: &App) {
         String::new()
     };
     let text = format!(
-        "仓库名: {}\n输出: {}{}\n已选软件: {}\n纳入文件: {}\n立刻构建: {}\n\n将生成：\n  pkgbuilds/{}/              元包（软件 depends + 各配置包）\n  pkgbuilds/{}-<软件>/     每个有配置改动的软件单独打一包\n  pkgbuilds/{}-extra/      无主文件（若有）\n  只更新某包：./scripts/build-repo.sh {}-zsh\n",
+        "仓库名: {}\n输出: {}{}\n已选软件: {}\n纳入文件: {}\n立刻构建: {}\n\n将生成：\n  pkgbuilds/{}/              元包（勾选应用 + 配置包硬依赖；AUR / 未勾选依赖进 optdepends）\n  pkgbuilds/{}-aur/        AUR 伴侣包（paru -Bi，不进二进制仓库）\n  pkgbuilds/{}-<软件>/     每个有配置改动的软件单独打一包\n  pkgbuilds/{}-extra/      无主文件（若有）\n  scripts/install-aur.sh   用 paru 安装 AUR 依赖\n  只更新某包：./scripts/build-repo.sh {}-zsh\n",
         app.meta.repo_name,
         app.meta.output_dir.display(),
         note,
         app.checked_count(),
         app.selected_change_count(),
         build,
+        app.meta.meta_pkgname(),
         app.meta.meta_pkgname(),
         app.meta.prefix,
         app.meta.prefix,

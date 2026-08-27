@@ -106,6 +106,8 @@ shopt -s nullglob
 
 for pkgdir in "${PKG_ROOT}"/*; do
   [[ -d "${pkgdir}" && -f "${pkgdir}/PKGBUILD" ]] || continue
+  # AUR 伴侣包只给 paru 用，不进二进制仓库
+  [[ -f "${pkgdir}/.expo-skip-repo" ]] && continue
   if ((${#LIMIT[@]})) && [[ " ${LIMIT[*]} " != *" $(basename "${pkgdir}") "* ]]; then
     continue
   fi
@@ -134,4 +136,30 @@ cat <<EOF
 SigLevel = Optional TrustAll
 Server = file://${ROOT}/repo/x86_64
 EOF
+"#;
+
+pub const INSTALL_AUR_SH: &str = r#"#!/usr/bin/env bash
+# 安装元包里未写入 depends 的 AUR / 非同步库依赖（paru 会从 AUR 解析）。
+set -euo pipefail
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+LIST="${ROOT}/pkgbuilds/__META_PKG__/aur-packages.list"
+if [[ ! -s "$LIST" ]]; then
+  echo "没有需要从 AUR 安装的依赖。"
+  exit 0
+fi
+mapfile -t pkgs < <(grep -vE '^#|^$' "$LIST" || true)
+if ((${#pkgs[@]} == 0)); then
+  echo "没有需要从 AUR 安装的依赖。"
+  exit 0
+fi
+if command -v paru >/dev/null 2>&1; then
+  HELPER=paru
+elif command -v yay >/dev/null 2>&1; then
+  HELPER=yay
+else
+  echo "需要 paru 或 yay 才能安装 AUR 包："
+  printf '  %s\n' "${pkgs[@]}"
+  exit 1
+fi
+exec "$HELPER" -S --needed -- "${pkgs[@]}"
 "#;

@@ -1,0 +1,76 @@
+# 包安装钩子：写入 pacman.conf 注释段，并把 config 模板落到用户配置目录。
+
+_marker_begin='# >>> arch-expo: my-config-repo'
+_marker_end='# <<< arch-expo: my-config-repo'
+
+_insert_pacman_snippet() {
+  local conf=/etc/pacman.conf
+  [[ -f "$conf" ]] || return 0
+  if grep -qF "$_marker_begin" "$conf"; then
+    return 0
+  fi
+  local tmp
+  tmp=$(mktemp)
+  cat > "$tmp" <<'EOF'
+# >>> arch-expo: my-config-repo
+# 由 arch-expo 导出的本地仓库。导出完成后取消下面三行注释即可启用。
+# 段名须与程序向导里的仓库名一致（默认 my-config-repo）。
+# [my-config-repo]
+# SigLevel = Optional TrustAll
+# Server = file:///home/USER/arch-expo-out/repo/x86_64
+# <<< arch-expo: my-config-repo
+
+EOF
+  cat "$conf" >> "$tmp"
+  install -m644 "$tmp" "$conf"
+  rm -f "$tmp"
+}
+
+_seed_user_config() {
+  local home_dir="$1"
+  local owner="${2:-}"
+  local dest="${home_dir}/.config/arch-expo"
+  local src=/usr/share/arch-expo/config
+  [[ -d "$src" && -d "$home_dir" ]] || return 0
+
+  mkdir -p "${dest}/programs" "${dest}/default/programs"
+  if [[ ! -f "${dest}/config.toml" && -f "${src}/config.toml" ]]; then
+    cp -a "${src}/config.toml" "${dest}/config.toml"
+  fi
+  if [[ -d "${src}/programs" ]]; then
+    local f
+    for f in "${src}/programs/"*; do
+      [[ -e "$f" ]] || continue
+      [[ -e "${dest}/programs/$(basename "$f")" ]] && continue
+      cp -a "$f" "${dest}/programs/"
+    done
+  fi
+  if [[ ! -f "${dest}/default/programs/_example.toml" \
+        && -f /usr/share/arch-expo/default/programs/_example.toml ]]; then
+    cp -a /usr/share/arch-expo/default/programs/_example.toml \
+      "${dest}/default/programs/_example.toml"
+  fi
+  if [[ -n "$owner" && "$owner" != root ]]; then
+    chown -R "${owner}:" "$dest" 2>/dev/null || true
+  fi
+}
+
+post_install() {
+  _insert_pacman_snippet
+  if [[ -n "${SUDO_USER:-}" && "$SUDO_USER" != root ]]; then
+    local home
+    home=$(getent passwd "$SUDO_USER" | cut -d: -f6)
+    _seed_user_config "$home" "$SUDO_USER"
+  fi
+  cat <<'MSG'
+
+arch-expo 已安装。扫描规则在 /usr/share/arch-expo/ ，用户名单在 ~/.config/arch-expo/ 。
+已在 /etc/pacman.conf 文件最前面插入 [my-config-repo] 的注释模板，导出仓库后取消注释即可。
+
+  arch-expo
+MSG
+}
+
+post_upgrade() {
+  _insert_pacman_snippet
+}
