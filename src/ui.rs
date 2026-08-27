@@ -35,17 +35,27 @@ pub fn draw(f: &mut Frame, app: &mut App) {
             f.render_widget(p, chunks[1]);
         }
         Screen::Done => draw_done(f, chunks[1], app),
+        Screen::Publish => draw_publish(f, chunks[1], app),
+        Screen::Publishing => {
+            let p = Paragraph::new(
+                "即将退出全屏，在普通终端显示 ssh / rsync 日志。\n若需要 SSH 密码，可直接输入。",
+            )
+            .block(Block::default().borders(Borders::ALL).title("发布"))
+            .wrap(Wrap { trim: true });
+            f.render_widget(p, chunks[1]);
+        }
     }
     draw_status(f, chunks[2], app);
 }
 
 fn draw_header(f: &mut Frame, area: Rect, app: &App) {
     let step = match app.screen {
-        Screen::Wizard => "1/5 元数据",
-        Screen::Packages => "2/5 选择软件包",
-        Screen::Scanning => "3/5 扫描配置",
-        Screen::Diffs => "4/5 审查改动",
-        Screen::Confirm | Screen::Exporting | Screen::Done => "5/5 导出仓库",
+        Screen::Wizard => "1/6 元数据",
+        Screen::Packages => "2/6 选择软件包",
+        Screen::Scanning => "3/6 扫描配置",
+        Screen::Diffs => "4/6 审查改动",
+        Screen::Confirm | Screen::Exporting | Screen::Done => "5/6 导出仓库",
+        Screen::Publish | Screen::Publishing => "6/6 发布到远程",
     };
     let pm = app
         .pm
@@ -84,7 +94,9 @@ fn draw_status(f: &mut Frame, area: Rect, app: &App) {
         Screen::Exporting => "即将离开全屏显示构建日志",
         Screen::Diffs => "j/k 移动  空格勾选  a 反选  Enter 确认  Esc 返回",
         Screen::Confirm => "b 切换是否 makepkg  Enter 写出  Esc 返回",
-        Screen::Done => "Enter / q 退出",
+        Screen::Done => "p 发布到远程  Enter / q 退出",
+        Screen::Publish => "Tab 切换字段  Enter 下一项/开始  Ctrl+S 同步  Esc 返回",
+        Screen::Publishing => "即将离开全屏显示 ssh / rsync 日志",
     };
     let text = Paragraph::new(vec![
         Line::from(app.status.as_str()),
@@ -205,7 +217,7 @@ pub fn draw_scan_progress(f: &mut Frame, p: &ScanProgress, elapsed: std::time::D
                 .add_modifier(Modifier::BOLD),
         ),
         Span::raw("  "),
-        Span::styled("3/5 扫描配置", Style::default().fg(Color::Cyan)),
+        Span::styled("3/6 扫描配置", Style::default().fg(Color::Cyan)),
         Span::raw("  "),
         Span::styled(
             format!("已用 {}", format_elapsed(elapsed)),
@@ -373,6 +385,37 @@ fn draw_done(f: &mut Frame, area: Rect, app: &App) {
         .unwrap_or_default();
     let p = Paragraph::new(format!("{}\n{extra}", app.status))
         .block(Block::default().borders(Borders::ALL).title("完成"))
+        .wrap(Wrap { trim: false });
+    f.render_widget(p, area);
+}
+
+fn draw_publish(f: &mut Frame, area: Rect, app: &App) {
+    let dest = crate::sync::SyncConfig::from_fields(&app.publish_fields).dest();
+    let mut lines = vec![
+        Line::from(
+            "把导出目录里的 repo/x86_64 rsync 到远程。成功后写入 ~/.config/arch-expo/sync.toml。",
+        ),
+        Line::from(format!("目标：{dest}")),
+        Line::from(""),
+    ];
+    for (i, (label, value)) in app.publish_fields.iter().enumerate() {
+        let focused = i == app.publish_focus;
+        let marker = if focused { ">" } else { " " };
+        let style = if focused {
+            Style::default()
+                .fg(Color::Yellow)
+                .add_modifier(Modifier::BOLD)
+        } else {
+            Style::default()
+        };
+        let caret = if focused { "█" } else { "" };
+        lines.push(Line::from(vec![
+            Span::styled(format!("{marker} {label}: "), style),
+            Span::styled(format!("{value}{caret}"), style),
+        ]));
+    }
+    let p = Paragraph::new(lines)
+        .block(Block::default().borders(Borders::ALL).title("发布参数"))
         .wrap(Wrap { trim: false });
     f.render_widget(p, area);
 }

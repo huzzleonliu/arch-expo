@@ -24,6 +24,7 @@ TOML 没有原生 include。查找规则是程序自己的：
 | `config/` | 与 `~/.config/arch-expo/` 一一对应 |
 | `config/config.toml` | 用户名单示例（勾选 / 路径覆盖） |
 | `config/programs/_example.toml` | 用户侧单程序覆盖模板 |
+| `~/.config/arch-expo/sync.toml` | TUI 发布成功后写入的 rsync / pacman 源参数（不从 assets 拷贝） |
 
 运行时：
 

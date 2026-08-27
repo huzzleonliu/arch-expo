@@ -8,6 +8,7 @@ mod pack;
 mod pm;
 mod privfs;
 mod rules;
+mod sync;
 mod templates;
 mod toml_fs;
 mod ui;

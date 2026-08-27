@@ -1,4 +1,4 @@
-//! TUI 状态机：向导 → 勾选包 → 扫描差异 → 审查文件 → 写出仓库。
+//! TUI 状态机：向导 → 勾选包 → 扫描差异 → 审查文件 → 写出仓库 → 可选发布。
 
 use std::collections::HashSet;
 use std::io::{self, stdout, Write};
@@ -17,6 +17,7 @@ use crate::diff::{scan_selected_with, FileChange};
 use crate::meta::Metadata;
 use crate::pack::{write_repo, PackResult};
 use crate::pm::{Package, PackageManager};
+use crate::sync::SyncConfig;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Screen {
@@ -27,6 +28,8 @@ pub enum Screen {
     Confirm,
     Exporting,
     Done,
+    Publish,
+    Publishing,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -60,6 +63,8 @@ pub struct App {
     pub diff_offset: usize,
     pub do_build: bool,
     pub result: Option<PackResult>,
+    pub publish_focus: usize,
+    pub publish_fields: Vec<(&'static str, String)>,
 }
 
 impl App {
@@ -96,6 +101,8 @@ impl App {
             diff_offset: 0,
             do_build: true,
             result: None,
+            publish_focus: 0,
+            publish_fields: Vec::new(),
         })
     }
 
@@ -132,6 +139,11 @@ impl App {
                 continue;
             }
 
+            if self.screen == Screen::Publishing {
+                self.run_publish(terminal)?;
+                continue;
+            }
+
             if event::poll(Duration::from_millis(200))? {
                 if let Event::Key(key) = event::read()? {
                     if key.kind != KeyEventKind::Press {
@@ -152,14 +164,15 @@ impl App {
         match self.screen {
             Screen::Wizard => self.handle_wizard(key)?,
             Screen::Packages => self.handle_packages(key)?,
-            Screen::Scanning | Screen::Exporting => {}
+            Screen::Scanning | Screen::Exporting | Screen::Publishing => {}
             Screen::Diffs => self.handle_diffs(key)?,
             Screen::Confirm => self.handle_confirm(key)?,
-            Screen::Done => {
-                if matches!(key.code, KeyCode::Char('q') | KeyCode::Esc | KeyCode::Enter) {
-                    self.should_quit = true;
-                }
-            }
+            Screen::Publish => self.handle_publish(key)?,
+            Screen::Done => match key.code {
+                KeyCode::Char('p') => self.enter_publish(),
+                KeyCode::Char('q') | KeyCode::Esc | KeyCode::Enter => self.should_quit = true,
+                _ => {}
+            },
         }
         Ok(())
     }
@@ -443,6 +456,13 @@ impl App {
                 println!();
                 println!("{}", res.message);
                 self.status = res.message.clone();
+                if res.built {
+                    self.status
+                        .push_str("\n按 p 填写 rsync 并发布到远程；Enter / q 退出。");
+                } else {
+                    self.status
+                        .push_str("\n尚未 makepkg。构建后再按 p 发布，或 Enter / q 退出。");
+                }
                 self.result = Some(res);
                 self.screen = Screen::Done;
             }
@@ -513,6 +533,156 @@ impl App {
             KeyCode::Char('q') => self.should_quit = true,
             _ => {}
         }
+        Ok(())
+    }
+
+    fn enter_publish(&mut self) {
+        let cfg = match crate::sync::load() {
+            Ok(c) => c,
+            Err(e) => {
+                self.status = format!("读取 sync.toml 失败，使用空白默认值：{e}");
+                SyncConfig::default()
+            }
+        };
+        self.publish_fields = cfg.to_fields();
+        self.publish_focus = 0;
+        self.screen = Screen::Publish;
+        if self.status.starts_with("读取 sync.toml") {
+            self.status
+                .push_str(" 填写 rsync 目标。Enter 下一项，Ctrl+S 开始同步。Esc 返回。");
+        } else {
+            self.status = "填写 rsync 目标。Enter 下一项，Ctrl+S 开始同步。Esc 返回。".into();
+        }
+    }
+
+    fn handle_publish(&mut self, key: KeyEvent) -> Result<()> {
+        if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('s') {
+            return self.commit_publish();
+        }
+        match key.code {
+            KeyCode::Esc => {
+                self.screen = Screen::Done;
+                self.status = "已返回完成页。按 p 再发布，Enter / q 退出。".into();
+            }
+            KeyCode::Tab | KeyCode::Down => {
+                if !self.publish_fields.is_empty() {
+                    self.publish_focus = (self.publish_focus + 1) % self.publish_fields.len();
+                }
+            }
+            KeyCode::BackTab | KeyCode::Up => {
+                if !self.publish_fields.is_empty() {
+                    self.publish_focus = if self.publish_focus == 0 {
+                        self.publish_fields.len() - 1
+                    } else {
+                        self.publish_focus - 1
+                    };
+                }
+            }
+            KeyCode::Enter => {
+                if self.publish_focus + 1 >= self.publish_fields.len() {
+                    self.commit_publish()?;
+                } else {
+                    self.publish_focus += 1;
+                }
+            }
+            KeyCode::Backspace => {
+                if let Some(field) = self.publish_fields.get_mut(self.publish_focus) {
+                    field.1.pop();
+                }
+            }
+            KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
+                if let Some(field) = self.publish_fields.get_mut(self.publish_focus) {
+                    field.1.push(c);
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn commit_publish(&mut self) -> Result<()> {
+        let cfg = SyncConfig::from_fields(&self.publish_fields);
+        if let Err(e) = cfg.validate() {
+            self.status = format!("发布参数无效：{e}");
+            return Ok(());
+        }
+        let Some(root) = self.result.as_ref().map(|r| r.root.clone()) else {
+            self.status = "没有导出目录，请先完成打包。".into();
+            return Ok(());
+        };
+        match crate::sync::resolve_pkg_dir(&root) {
+            Ok(dir) if crate::sync::has_packages(&dir) => {}
+            Ok(dir) => {
+                self.status = format!(
+                    "没有找到 {}/*.pkg.tar.* 。请先构建仓库再发布。",
+                    dir.display()
+                );
+                return Ok(());
+            }
+            Err(e) => {
+                self.status = format!("{e:#}");
+                return Ok(());
+            }
+        }
+        self.screen = Screen::Publishing;
+        self.status = "正在离开全屏，显示 ssh / rsync 日志…".into();
+        Ok(())
+    }
+
+    fn run_publish(&mut self, terminal: &mut Terminal<CrosstermBackend<io::Stdout>>) -> Result<()> {
+        disable_raw_mode()?;
+        execute!(io::stdout(), LeaveAlternateScreen)?;
+        terminal.show_cursor()?;
+        println!();
+        println!("======== arch-expo：发布到远程 ========");
+        let cfg = SyncConfig::from_fields(&self.publish_fields);
+        let root = self
+            .result
+            .as_ref()
+            .map(|r| r.root.clone())
+            .unwrap_or_default();
+        println!("导出目录：{}", root.display());
+        println!("目标：{}", cfg.dest());
+        println!();
+        match crate::sync::publish(&cfg, &root) {
+            Ok(()) => match crate::sync::save(&cfg) {
+                Ok(()) => {
+                    let snippet = cfg.pacman_snippet(&self.meta.repo_name);
+                    let saved = crate::sync::sync_toml_path();
+                    println!();
+                    println!("同步完成。已写入 {}", saved.display());
+                    println!("pacman 源应为：");
+                    println!("{snippet}");
+                    self.status = format!(
+                        "已发布到 {}，并更新 {}\n\n新机 pacman.conf 追加：\n{snippet}",
+                        cfg.dest(),
+                        saved.display()
+                    );
+                    self.screen = Screen::Done;
+                }
+                Err(e) => {
+                    println!();
+                    println!("rsync 成功，但写入 sync.toml 失败：{e:#}");
+                    self.status = format!("已发布，但写入 sync.toml 失败：{e:#}");
+                    self.screen = Screen::Done;
+                }
+            },
+            Err(e) => {
+                println!();
+                println!("发布失败：{e:#}");
+                self.status = format!("发布失败：{e:#}");
+                self.screen = Screen::Publish;
+            }
+        }
+        println!();
+        print!("按 Enter 返回界面… ");
+        let _ = io::stdout().flush();
+        let mut buf = String::new();
+        let _ = io::stdin().read_line(&mut buf);
+        enable_raw_mode()?;
+        execute!(io::stdout(), EnterAlternateScreen)?;
+        terminal.clear()?;
+        terminal.hide_cursor()?;
         Ok(())
     }
 

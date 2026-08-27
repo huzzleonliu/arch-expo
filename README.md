@@ -10,6 +10,7 @@ TUI：从本机已装包和配置差异导出一个带配置的 Arch 二进制�
 4. 用 pacman 本地数据库（mtree）对比本机文件，找出配置改动
 5. 同时扫描勾选包的依赖/可选依赖里同样有配置痕迹的包；再解析 `Include` / `source` / `.` 引用链。这些依赖的配置会进 overlay，但**不会**把依赖闭包抄进元包 `depends`
 6. 写出 `pkgbuilds/` + `common/apply-lib.sh` + `scripts/build-repo.sh` + `scripts/install-aur.sh`，可选立刻 `makepkg` / `repo-add`（AUR 伴侣包跳过 `repo-add`）
+7. 完成后可按 `p` 填写 rsync 参数，把 `repo/x86_64` 同步到远程；成功则写入 `~/.config/arch-expo/sync.toml`
 
 ## 运行
 
@@ -20,7 +21,7 @@ cargo run --release
 
 不要用 `sudo cargo run` / `sudo arch-expo` 启动整个程序：`makepkg` 禁止 root。扫描 `/etc` 里仅 root 可读的文件时，界面会暂停并调用 `sudo -v` 要一次密码，只用 sudo 读/复制那些文件。
 
-快捷键见界面底部状态栏。默认按 `~/.config` 子目录名（加包名别名，如 `nvim`→`neovim`、`hypr`→`hyprland`）勾选已装包，而不是全选或全部显式安装。`c` 重新按配置勾选，`e` 改为勾选显式安装。扫描时会带上这些包的依赖里同样有配置痕迹的包。包列表中 `a` 全选当前过滤结果，`n` 全不选。
+快捷键见界面底部状态栏。默认按 `~/.config` 子目录名（加包名别名，如 `nvim`→`neovim`、`hypr`→`hyprland`）勾选已装包，而不是全选或全部显式安装。`c` 重新按配置勾选，`e` 改为勾选显式安装。扫描时会带上这些包的依赖里同样有配置痕迹的包。包列表中 `a` 全选当前过滤结果，`n` 全不选。导出完成后 `p` 可填写 rsync 并发布。
 
 ## 导出结果
 
