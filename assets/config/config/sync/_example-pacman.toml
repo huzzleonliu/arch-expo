@@ -1,0 +1,7 @@
+# 用户侧 pacman 源模板。
+# 复制为 ~/.config/arch-expo/config/sync/pacman.toml（不要保留文件名里的 _）。
+# 对应 [config.sync.pacman]。整文件即该表。
+
+# scheme = "https"
+# host = "repo.example.com"
+# path_prefix = "/arch"

@@ -3,7 +3,7 @@ name = "arch-expo"
 version = "0.1.0"
 edition = "2021"
 description = "TUI：从本机已装包与配置差异导出带配置的 Arch 仓库"
-license = "MIT"
+license = "Apache-2.0"
 repository = "https://github.com/huzzleonliu/arch-repo"
 
 [dependencies]

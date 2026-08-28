@@ -1,4 +1,4 @@
-//! 远程发布：rsync 导出树里的 `repo/x86_64`，并把参数写入 `~/.config/arch-expo/sync.toml`。
+//! 远程发布：rsync 导出树里的 `repo/x86_64`，参数写入 `[config.sync]`（`config/sync/` 子目录）。
 
 use std::fs;
 use std::io::Write;
@@ -12,8 +12,13 @@ use crate::cfg;
 use crate::privfs;
 
 const SYNC_HEADER: &str = "\
-# arch-expo 远程发布（rsync）
-# TUI 在发布成功后更新本文件；下次打开发布页会预填。
+# arch-expo [config.sync]（rsync 用户 / 主机 / 远端目录）
+# 对应 ~/.config/arch-expo/config/sync/init.toml。pacman 源段在 sync/pacman.toml。
+";
+
+const PACMAN_HEADER: &str = "\
+# arch-expo [config.sync.pacman]
+# 对应 ~/.config/arch-expo/config/sync/pacman.toml。
 ";
 
 const REMOTE_SETUP: &str = r#"
@@ -164,12 +169,45 @@ impl SyncConfig {
     }
 }
 
-pub fn sync_toml_path() -> PathBuf {
-    cfg::user_config_dir().join("sync.toml")
+pub fn sync_dir() -> PathBuf {
+    cfg::user_config_dir().join("config/sync")
 }
 
 pub fn load() -> Result<SyncConfig> {
-    load_from(&sync_toml_path())
+    let doc = cfg::load_user_tree()?;
+    if let Some(cfg) = cfg::table_from::<SyncConfig>(&doc, "sync")? {
+        return Ok(cfg);
+    }
+    Ok(SyncConfig::default())
+}
+
+pub fn save(cfg: &SyncConfig) -> Result<()> {
+    let dir = sync_dir();
+    fs::create_dir_all(&dir).with_context(|| format!("创建 {}", dir.display()))?;
+    #[derive(Serialize)]
+    struct SyncInit<'a> {
+        user: &'a str,
+        host: &'a str,
+        path: &'a str,
+    }
+    let init = SyncInit {
+        user: &cfg.user,
+        host: &cfg.host,
+        path: &cfg.path,
+    };
+    let init_body = format!(
+        "{SYNC_HEADER}\n{}",
+        toml::to_string_pretty(&init).context("序列化 [config.sync]")?
+    );
+    fs::write(dir.join("init.toml"), init_body)
+        .with_context(|| format!("写入 {}", dir.join("init.toml").display()))?;
+    let pacman_body = format!(
+        "{PACMAN_HEADER}\n{}",
+        toml::to_string_pretty(&cfg.pacman).context("序列化 [config.sync.pacman]")?
+    );
+    fs::write(dir.join("pacman.toml"), pacman_body)
+        .with_context(|| format!("写入 {}", dir.join("pacman.toml").display()))?;
+    Ok(())
 }
 
 pub fn load_from(path: &Path) -> Result<SyncConfig> {
@@ -178,10 +216,6 @@ pub fn load_from(path: &Path) -> Result<SyncConfig> {
     }
     let text = fs::read_to_string(path).with_context(|| format!("读取 {}", path.display()))?;
     toml::from_str(&text).with_context(|| format!("解析 {}", path.display()))
-}
-
-pub fn save(cfg: &SyncConfig) -> Result<()> {
-    save_to(&sync_toml_path(), cfg)
 }
 
 pub fn save_to(path: &Path, cfg: &SyncConfig) -> Result<()> {
@@ -346,7 +380,7 @@ mod tests {
         assert_eq!(got.pacman.host, "repo.example.com");
         assert_eq!(got.pacman.scheme, "https");
         let text = fs::read_to_string(&path).unwrap();
-        assert!(text.contains("arch-expo 远程发布"));
+        assert!(text.contains("[config.sync]"));
         let _ = fs::remove_dir_all(&dir);
     }
 

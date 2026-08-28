@@ -672,6 +672,83 @@ fn pkgbuild_array(key: &str, items: &[String]) -> String {
     format!("{key}=(\n{body}\n)\n")
 }
 
+/// 从上次导出树收集「当时勾选/打进仓库」的软件包名，供下次默认勾选。
+pub fn previous_selected_packages(root: &Path, prefix: &str, repo_name: &str) -> HashSet<String> {
+    let mut names = HashSet::new();
+    let pkgbuilds = root.join("pkgbuilds");
+    let overlay_prefix = format!("{prefix}-");
+    let meta_aur = format!("{repo_name}-aur");
+    if let Ok(entries) = fs::read_dir(&pkgbuilds) {
+        for ent in entries.flatten() {
+            let name = ent.file_name().to_string_lossy().into_owned();
+            if name == repo_name || name == meta_aur {
+                continue;
+            }
+            if let Some(origin) = name.strip_prefix(&overlay_prefix) {
+                if origin != Metadata::extra_overlay_key() && !origin.is_empty() {
+                    names.insert(origin.to_string());
+                }
+            }
+        }
+    }
+    let meta_pb = pkgbuilds.join(repo_name).join("PKGBUILD");
+    if let Ok(text) = fs::read_to_string(&meta_pb) {
+        for item in parse_pkgbuild_quoted_array(&text, "depends") {
+            if item == "bash" || item == repo_name {
+                continue;
+            }
+            if let Some(origin) = item.strip_prefix(&overlay_prefix) {
+                if origin != Metadata::extra_overlay_key() && !origin.is_empty() {
+                    names.insert(origin.to_string());
+                }
+                continue;
+            }
+            names.insert(item);
+        }
+    }
+    let aur_list = pkgbuilds.join(repo_name).join("aur-packages.list");
+    if let Ok(text) = fs::read_to_string(&aur_list) {
+        for line in text.lines() {
+            let n = line.trim();
+            if n.is_empty() || n.starts_with('#') {
+                continue;
+            }
+            names.insert(n.to_string());
+        }
+    }
+    names
+}
+
+fn parse_pkgbuild_quoted_array(text: &str, key: &str) -> Vec<String> {
+    let start_pat = format!("{key}=(");
+    let Some(i) = text.find(&start_pat) else {
+        return Vec::new();
+    };
+    let rest = &text[i + start_pat.len()..];
+    let Some(end) = rest.find(')') else {
+        return Vec::new();
+    };
+    let body = &rest[..end];
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let mut in_quote = false;
+    for c in body.chars() {
+        if c == '\'' {
+            if in_quote {
+                if !cur.is_empty() {
+                    out.push(std::mem::take(&mut cur));
+                }
+                in_quote = false;
+            } else {
+                in_quote = true;
+            }
+        } else if in_quote {
+            cur.push(c);
+        }
+    }
+    out
+}
+
 fn write_meta_install_file(
     path: &Path,
     pkgname: &str,
@@ -1167,5 +1244,32 @@ mod tests {
             5
         );
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn previous_selected_packages_from_export_tree() {
+        let root = std::env::temp_dir().join(format!("arch-expo-prev-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("pkgbuilds/myrepo")).unwrap();
+        fs::create_dir_all(root.join("pkgbuilds/arch-expo-zsh")).unwrap();
+        fs::create_dir_all(root.join("pkgbuilds/arch-expo-extra")).unwrap();
+        fs::create_dir_all(root.join("pkgbuilds/myrepo-aur")).unwrap();
+        fs::write(
+            root.join("pkgbuilds/myrepo/PKGBUILD"),
+            "depends=(\n    'arch-expo-zsh'\n    'niri'\n    'zsh'\n)\n",
+        )
+        .unwrap();
+        fs::write(
+            root.join("pkgbuilds/myrepo/aur-packages.list"),
+            "clipse-git\n",
+        )
+        .unwrap();
+        let names = previous_selected_packages(&root, "arch-expo", "myrepo");
+        assert!(names.contains("zsh"));
+        assert!(names.contains("niri"));
+        assert!(names.contains("clipse-git"));
+        assert!(!names.contains("extra"));
+        assert!(!names.contains("arch-expo-zsh"));
+        let _ = fs::remove_dir_all(&root);
     }
 }

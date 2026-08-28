@@ -69,23 +69,27 @@ pub struct App {
 
 impl App {
     pub fn new() -> Result<Self> {
-        let meta = Metadata::default();
-        let wizard_fields = vec![
-            ("仓库名 (pacman 段名 / 元包名)", meta.repo_name.clone()),
-            ("维护者", meta.maintainer.clone()),
-            ("项目 URL", meta.url.clone()),
-            ("配置包前缀", meta.prefix.clone()),
-            ("版本 pkgver", meta.pkgver.clone()),
-            ("输出目录", meta.output_dir.display().to_string()),
-            ("元包描述", meta.description.clone()),
-        ];
+        let examples = crate::cfg::ensure_user_examples();
+        let (meta, meta_note) = match crate::meta::load_or_create() {
+            Ok(m) => (m, None),
+            Err(e) => (
+                Metadata::default(),
+                Some(format!("读取 [config.meta] 失败，使用默认值：{e}")),
+            ),
+        };
+        let wizard_fields = meta.to_wizard_fields();
+        let status = match (examples, meta_note) {
+            (Err(e), Some(m)) => format!("填写元数据。写出配置示例失败：{e}；{m}"),
+            (Err(e), None) => format!("填写元数据。写出配置示例失败：{e}"),
+            (Ok(()), Some(m)) => format!("填写元数据。{m}"),
+            (Ok(()), None) => {
+                "填写元数据，Enter 下一项，Ctrl+S 进入下一步。已从 [config.meta] 预填。".into()
+            }
+        };
         Ok(Self {
             should_quit: false,
             screen: Screen::Wizard,
-            status: match crate::cfg::ensure_user_examples() {
-                Ok(()) => "填写元数据，Enter 下一项，Ctrl+S 进入下一步。".into(),
-                Err(e) => format!("填写元数据。写出配置示例失败：{e}"),
-            },
+            status,
             meta,
             wizard_focus: 0,
             wizard_fields,
@@ -217,6 +221,10 @@ impl App {
             self.status = format!("元数据无效：{e}");
             return Ok(());
         }
+        if let Err(e) = crate::meta::save(&self.meta) {
+            self.status = format!("元数据有效，但写入 config/meta/init.toml 失败：{e}");
+            return Ok(());
+        }
         match PackageManager::detect() {
             Ok(pm) => {
                 self.status = format!(
@@ -229,6 +237,13 @@ impl App {
                         let xdg = crate::diff::collect_xdg_stems();
                         let dots = crate::diff::home_dotfile_packages();
                         let user_list = crate::list::load().ok().flatten();
+                        let previous = crate::pack::previous_selected_packages(
+                            &self.meta.output_dir,
+                            &self.meta.prefix,
+                            &self.meta.repo_name,
+                        );
+                        let from_repo = !previous.is_empty();
+                        let prev_ref = from_repo.then_some(&previous);
                         self.packages = list
                             .into_iter()
                             .map(|pkg| {
@@ -237,6 +252,7 @@ impl App {
                                     &xdg,
                                     &dots,
                                     user_list.as_ref(),
+                                    prev_ref,
                                 );
                                 PkgRow { pkg, checked }
                             })
@@ -248,9 +264,15 @@ impl App {
                             self.status = format!("已装包已列出，但写入 config.toml 失败：{e}");
                         } else {
                             let n = self.checked_count();
-                            self.status = format!(
-                                "已按配置痕迹与 config.toml 勾选 {n} 个包（已同步勾选项到 config.toml）。c 再按配置勾选，e 改勾显式安装。"
-                            );
+                            self.status = if from_repo {
+                                format!(
+                                    "已按上次导出仓库勾选 {n} 个包（已写入 [config.meta] 与 config.toml）。c 改按配置痕迹，e 改勾显式安装。"
+                                )
+                            } else {
+                                format!(
+                                    "已按配置痕迹与 config.toml 勾选 {n} 个包（已写入 [config.meta] 与 config.toml）。c 再按配置勾选，e 改勾显式安装。"
+                                )
+                            };
                         }
                     }
                     Err(e) => self.status = format!("读取已装包失败：{e}"),
@@ -540,14 +562,14 @@ impl App {
         let cfg = match crate::sync::load() {
             Ok(c) => c,
             Err(e) => {
-                self.status = format!("读取 sync.toml 失败，使用空白默认值：{e}");
+                self.status = format!("读取 [config.sync] 失败，使用空白默认值：{e}");
                 SyncConfig::default()
             }
         };
         self.publish_fields = cfg.to_fields();
         self.publish_focus = 0;
         self.screen = Screen::Publish;
-        if self.status.starts_with("读取 sync.toml") {
+        if self.status.starts_with("读取 [config.sync]") {
             self.status
                 .push_str(" 填写 rsync 目标。Enter 下一项，Ctrl+S 开始同步。Esc 返回。");
         } else {
@@ -648,7 +670,7 @@ impl App {
             Ok(()) => match crate::sync::save(&cfg) {
                 Ok(()) => {
                     let snippet = cfg.pacman_snippet(&self.meta.repo_name);
-                    let saved = crate::sync::sync_toml_path();
+                    let saved = crate::sync::sync_dir();
                     println!();
                     println!("同步完成。已写入 {}", saved.display());
                     println!("pacman 源应为：");
@@ -662,8 +684,8 @@ impl App {
                 }
                 Err(e) => {
                     println!();
-                    println!("rsync 成功，但写入 sync.toml 失败：{e:#}");
-                    self.status = format!("已发布，但写入 sync.toml 失败：{e:#}");
+                    println!("rsync 成功，但写入 [config.sync] 失败：{e:#}");
+                    self.status = format!("已发布，但写入 config/sync/ 失败：{e:#}");
                     self.screen = Screen::Done;
                 }
             },
@@ -691,8 +713,13 @@ impl App {
         let dots = crate::diff::home_dotfile_packages();
         let user_list = crate::list::load().ok().flatten();
         for row in &mut self.packages {
-            row.checked =
-                crate::diff::package_should_check(&row.pkg.name, &xdg, &dots, user_list.as_ref());
+            row.checked = crate::diff::package_should_check(
+                &row.pkg.name,
+                &xdg,
+                &dots,
+                user_list.as_ref(),
+                None,
+            );
         }
         match self.sync_list_enables() {
             Ok(()) => {

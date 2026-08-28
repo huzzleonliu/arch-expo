@@ -2,7 +2,10 @@
 //! → `…/programs/zsh.toml` 的 `whitelist` 字段
 //! → 否则 `…/programs/zsh/whitelist.toml`（整文件即该表）。
 //!
-//! 根文件 `default.toml` 对应目录 `default/programs/`。
+//! `default.toml` → `[programs]` 在 `default/programs/`。
+//! `config.toml` 整文件即 `[config]`，旁边 `config/meta/` → `[config.meta]`，
+//! `config/package/` → `[config.package]`，`config/sync/` → `[config.sync]`，
+//! `config/programs/` → `[config.programs]`。
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -86,40 +89,10 @@ pub fn parse_value(text: &str) -> Result<Value> {
     toml::from_str(text).context("解析 TOML")
 }
 
-/// 给虚拟路径加上目录前缀，让磁盘上的 `config.toml` + `programs/`
-/// 看起来像仓库里的 `config/config.toml` + `config/programs/`。
-pub struct PrefixedSource<S> {
-    inner: S,
-    prefix: String,
-}
-
-impl<S: TomlSource> PrefixedSource<S> {
-    pub fn new(inner: S, prefix: impl Into<String>) -> Self {
-        Self {
-            inner,
-            prefix: prefix.into(),
-        }
-    }
-}
-
-impl<S: TomlSource> TomlSource for PrefixedSource<S> {
-    fn read(&self, virt: &str) -> Option<String> {
-        let p = format!("{}/", self.prefix);
-        virt.strip_prefix(&p).and_then(|rest| self.inner.read(rest))
-    }
-
-    fn list(&self) -> Vec<String> {
-        let p = format!("{}/", self.prefix);
-        self.inner
-            .list()
-            .into_iter()
-            .map(|k| format!("{p}{k}"))
-            .collect()
-    }
-}
-
-/// 加载根文件并挂上旁边的 `programs/**`。
-/// `default.toml` → `default/programs/`；`config/config.toml` → `config/programs/`。
+/// 加载根文件并挂上旁边的模块目录。
+///
+/// - `default.toml`：`default/programs/` → `[programs]`
+/// - `config.toml`：整文件并入 `[config]`；`config/{package,meta,sync,programs}/` → `[config.*]`
 pub fn resolve_tree(src: &dyn TomlSource, main: &str) -> Result<Value> {
     let mut doc = match src.read(main) {
         Some(text) => parse_value(&text).with_context(|| format!("解析 {main}"))?,
@@ -128,16 +101,46 @@ pub fn resolve_tree(src: &dyn TomlSource, main: &str) -> Result<Value> {
     if !doc.is_table() {
         bail!("{main} 必须是表");
     }
-    attach_programs(src, &mut doc, &programs_virt_dir(main), &["programs"])?;
+    if virt_stem(main) == "config" {
+        doc = wrap_as_config(doc);
+        for name in ["package", "meta", "sync", "programs"] {
+            attach_module(src, &mut doc, &sibling_virt(main, name), &["config", name])?;
+        }
+    } else {
+        attach_module(
+            src,
+            &mut doc,
+            &sibling_virt(main, "programs"),
+            &["programs"],
+        )?;
+    }
     Ok(doc)
 }
 
-fn attach_programs(
-    src: &dyn TomlSource,
-    doc: &mut Value,
-    dir: &str,
-    prefix: &[&str],
-) -> Result<()> {
+fn wrap_as_config(doc: Value) -> Value {
+    if doc.get("config").is_some() {
+        return doc;
+    }
+    let mut root = toml::map::Map::new();
+    root.insert("config".into(), doc);
+    Value::Table(root)
+}
+
+/// `stem.toml` 整文件即该表，再合并 `stem/**`（`init.toml` 是目录自身）。
+fn attach_module(src: &dyn TomlSource, doc: &mut Value, stem: &str, prefix: &[&str]) -> Result<()> {
+    let file = format!("{stem}.toml");
+    if !skip_virt(&file) {
+        if let Some(text) = src.read(&file) {
+            let raw = parse_value(&text).with_context(|| format!("解析 {file}"))?;
+            let keys: Vec<String> = prefix.iter().map(|s| (*s).to_string()).collect();
+            let frag = unwrap_fragment(raw, &keys);
+            insert_merge(doc, &keys, frag);
+        }
+    }
+    attach_dir(src, doc, stem, prefix)
+}
+
+fn attach_dir(src: &dyn TomlSource, doc: &mut Value, dir: &str, prefix: &[&str]) -> Result<()> {
     let prefix_slash = format!("{dir}/");
     let mut files: Vec<String> = src
         .list()
@@ -180,9 +183,9 @@ fn unwrap_fragment(value: Value, keys: &[String]) -> Value {
     if let Some(v) = walk(&value, keys) {
         return v;
     }
-    if keys.first().map(String::as_str) == Some("programs") {
-        if let Some(progs) = value.get("programs") {
-            if let Some(v) = walk(progs, &keys[1..]) {
+    if let Some(first) = keys.first() {
+        if let Some(inner) = value.get(first.as_str()) {
+            if let Some(v) = walk(inner, &keys[1..]) {
                 return v;
             }
         }
@@ -273,11 +276,11 @@ fn virt_parent(path: &str) -> &str {
     path.rfind('/').map(|i| &path[..i]).unwrap_or("")
 }
 
-/// `default.toml` → `default/programs`；`config/config.toml` → `config/programs`。
-fn programs_virt_dir(main: &str) -> String {
+/// `default.toml` + `programs` → `default/programs`；`config.toml` + `meta` → `config/meta`。
+fn sibling_virt(main: &str, name: &str) -> String {
     match virt_parent(main) {
-        "" => format!("{}/programs", virt_stem(main)),
-        parent => format!("{parent}/programs"),
+        "" => format!("{}/{}", virt_stem(main), name),
+        parent => format!("{parent}/{name}"),
     }
 }
 
@@ -289,10 +292,26 @@ pub fn source_has_tree(src: &dyn TomlSource, main: &str) -> bool {
     if src.read(main).is_some() {
         return true;
     }
-    let prefix = format!("{}/", programs_virt_dir(main));
-    src.list()
-        .iter()
-        .any(|p| p.starts_with(&prefix) && p.ends_with(".toml") && !skip_virt(p))
+    let names: &[&str] = if virt_stem(main) == "config" {
+        &["package", "meta", "sync", "programs"]
+    } else {
+        &["programs"]
+    };
+    for name in names {
+        let stem = sibling_virt(main, name);
+        if src.read(&format!("{stem}.toml")).is_some() {
+            return true;
+        }
+        let prefix = format!("{stem}/");
+        if src
+            .list()
+            .iter()
+            .any(|p| p.starts_with(&prefix) && p.ends_with(".toml") && !skip_virt(p))
+        {
+            return true;
+        }
+    }
+    false
 }
 
 pub fn deserialize<T: DeserializeOwned>(value: Value) -> Result<T> {
@@ -395,35 +414,64 @@ mod tests {
             ),
         ]);
         let doc = resolve_tree(&s, "config.toml").unwrap();
-        assert_eq!(doc["programs"]["zsh"]["enable"].as_bool(), Some(true));
         assert_eq!(
-            doc["programs"]["zsh"]["whitelist"]["file"][0].as_str(),
+            doc["config"]["programs"]["zsh"]["enable"].as_bool(),
+            Some(true)
+        );
+        assert_eq!(
+            doc["config"]["programs"]["zsh"]["whitelist"]["file"][0].as_str(),
             Some("$HOME/.zshrc")
         );
     }
 
     #[test]
-    fn nested_main_uses_sibling_programs() {
+    fn config_toml_wraps_as_config_root() {
         let s = src(&[
-            (
-                "config/config.toml",
-                "[packages]\nblacklist = [\"dconf\"]\n",
-            ),
+            ("config.toml", "[package]\nblacklist = [\"dconf\"]\n"),
             ("config/programs/zsh.toml", "enable = true\n"),
         ]);
-        let doc = resolve_tree(&s, "config/config.toml").unwrap();
-        assert_eq!(doc["packages"]["blacklist"][0].as_str(), Some("dconf"));
-        assert_eq!(doc["programs"]["zsh"]["enable"].as_bool(), Some(true));
+        let doc = resolve_tree(&s, "config.toml").unwrap();
+        assert_eq!(
+            doc["config"]["package"]["blacklist"][0].as_str(),
+            Some("dconf")
+        );
+        assert_eq!(
+            doc["config"]["programs"]["zsh"]["enable"].as_bool(),
+            Some(true)
+        );
+        assert!(doc.get("package").is_none());
+        assert!(doc.get("programs").is_none());
     }
 
     #[test]
-    fn prefixed_source_maps_flat_dir_to_nested() {
-        let inner = src(&[
-            ("config.toml", "enable = true\n"),
-            ("programs/zsh.toml", "enable = true\n"),
+    fn meta_and_sync_modules_merge_under_config() {
+        let s = src(&[
+            ("config.toml", "[package]\nblacklist = [\"dconf\"]\n"),
+            ("config/meta.toml", "repo_name = \"from-file\"\n"),
+            ("config/meta/init.toml", "output_dir = \"/tmp/out\"\n"),
+            ("config/sync/init.toml", "user = \"huzz\"\nhost = \"eth\"\n"),
+            (
+                "config/sync/pacman.toml",
+                "scheme = \"https\"\nhost = \"repo.example\"\n",
+            ),
         ]);
-        let s = PrefixedSource::new(inner, "config");
-        let doc = resolve_tree(&s, "config/config.toml").unwrap();
-        assert_eq!(doc["programs"]["zsh"]["enable"].as_bool(), Some(true));
+        let doc = resolve_tree(&s, "config.toml").unwrap();
+        assert_eq!(
+            doc["config"]["package"]["blacklist"][0].as_str(),
+            Some("dconf")
+        );
+        assert_eq!(
+            doc["config"]["meta"]["repo_name"].as_str(),
+            Some("from-file")
+        );
+        assert_eq!(
+            doc["config"]["meta"]["output_dir"].as_str(),
+            Some("/tmp/out")
+        );
+        assert_eq!(doc["config"]["sync"]["user"].as_str(), Some("huzz"));
+        assert_eq!(
+            doc["config"]["sync"]["pacman"]["host"].as_str(),
+            Some("repo.example")
+        );
     }
 }

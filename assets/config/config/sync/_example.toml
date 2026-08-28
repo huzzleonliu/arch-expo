@@ -1,0 +1,14 @@
+# 用户侧远程发布模板。
+# 复制为 ~/.config/arch-expo/config/sync/init.toml（不要保留文件名里的 _）。
+# 对应 [config.sync]：rsync 用户、主机、远端目录。
+# pacman 源段可再拆 config/sync/pacman.toml（见同目录 _example 说明，或直接写 [pacman]）。
+# 以 _ 开头的路径不会载入。发布成功后程序会写 init.toml 与 pacman.toml。
+
+# user = "huzz"
+# host = "eth"
+# path = "/home/huzz/Desktop/databaseVolumes/arch-repo/x86_64"
+
+# [pacman]
+# scheme = "https"
+# host = "repo.example.com"
+# path_prefix = "/arch"

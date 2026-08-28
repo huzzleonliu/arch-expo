@@ -1,21 +1,32 @@
-# arch-expo 用户覆盖名单（示例）
+# arch-expo 用户配置（示例）
 #
 # 本文件在仓库里位于 assets/config/，对应 ~/.config/arch-expo/config.toml。
 # 程序启动时若该路径不存在，会把本文件写过去。
-# 单程序覆盖放在 programs/<程序>.toml（与本文件同级）：
-#   根表即 [programs.<程序>]，也可再拆 programs/<程序>/whitelist.toml。
+#
+# 整文件即 [config] 的表体。不要再写 [config] / [config.xxx]，
+# 否则合并后会变成 [config.config.xxx]。
+#
+#   config.toml                    本文件：[package]、[programs]、[meta]、[sync]
+#   config/package.toml            → [config.package]
+#   config/programs/<程序>.toml    → [config.programs.<程序>]
+#   config/meta/                   → [config.meta]   （仓库名、输出目录等）
+#   config/sync/                   → [config.sync]   （rsync 发布）
+#   config/sync/pacman.toml        → [config.sync.pacman]
+#
+# 更具体的文件覆盖较粗的；以 _ 开头的路径是模板，不会载入。
 #
 # 程序只会改已有 enable 的值，或给当前勾选中的包补上 enable = true；
 # 不会整文件重写，也不会给未勾选的包加 enable = false。
-# 开始扫描时会再按勾选同步一次。拆开的 programs/*.toml 不会被改 enable。
+# 开始扫描时会再按勾选同步一次。拆开的 config/programs/*.toml 不会被改 enable。
+# 首屏确认后写 config/meta/init.toml；发布成功后写 config/sync/init.toml 与 pacman.toml。
 #
 # enable：
 #   true  — 勾选并备份（可覆盖 default.toml 的包黑名单）
 #   false — 不勾选、不备份（取消一个已在名单里的包时才会写成 false）
-# 未写 enable 时：若包名在 [packages.blacklist] 或 default 包黑名单里则不勾，
-# 否则按 ~/.config 痕迹预勾选。
+# 未写 enable 时：若包名在 [package.blacklist] 或 default 包黑名单里则不勾，
+# 否则按 ~/.config 痕迹预勾选；若输出目录里已有上次导出仓库，则按仓库里的包勾选。
 #
-# [packages.blacklist] 与 enable=false 同类，适合一批包一起关掉。
+# [package.blacklist] 与 enable=false 同类，适合一批包一起关掉。
 #
 # 路径规则（完整路径，可用 ~、$HOME、$XDG_* 和 * ? **）：
 #   whitelist 命中 → 扫描结果里必定加入
@@ -24,7 +35,7 @@
 #
 # 示例：
 
-# [packages]
+# [package]
 # blacklist = ["dconf", "libaccounts-glib"]
 
 # [programs.zsh]
@@ -34,3 +45,18 @@
 # file = [
 #     "$HOME/.zshrc",
 # ]
+
+# 也可以把仓库元数据写在本文件，一般放在 config/meta/：
+# [meta]
+# repo_name = "my-config-repo"
+# output_dir = "~/arch-expo-out"
+#
+# [sync]
+# user = "huzz"
+# host = "eth"
+# path = "/home/huzz/arch-repo/x86_64"
+#
+# [sync.pacman]
+# scheme = "https"
+# host = "repo.example.com"
+# path_prefix = "/arch"

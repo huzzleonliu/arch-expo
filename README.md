@@ -4,13 +4,13 @@ TUI：从本机已装包和配置差异导出一个带配置的 Arch 二进制�
 
 ## 流程
 
-1. 启动时填写元数据（仓库名、维护者、输出目录等）
+1. 启动时读取用户 `config.toml` 树（含 `config/meta/`）；没有 `[config.meta]` 则创建 `config/meta/init.toml` 并预填首屏；向导确认后再写回
 2. 探测 `pacman`，助手优先 `paru` > `yay` > `pacman`
-3. 列出已装包；默认勾选 `~/.config` 子目录（及别名）能对上的包，以及 `.zshrc` 等点文件对应的包
+3. 列出已装包；若 `[config.meta]` 里的输出目录已有上次导出仓库，则默认勾选其中的包，否则按 `~/.config` 痕迹与 `config.toml` 勾选
 4. 用 pacman 本地数据库（mtree）对比本机文件，找出配置改动
 5. 同时扫描勾选包的依赖/可选依赖里同样有配置痕迹的包；再解析 `Include` / `source` / `.` 引用链。这些依赖的配置会进 overlay，但**不会**把依赖闭包抄进元包 `depends`
 6. 写出 `pkgbuilds/` + `common/apply-lib.sh` + `scripts/build-repo.sh` + `scripts/install-aur.sh`，可选立刻 `makepkg` / `repo-add`（AUR 伴侣包跳过 `repo-add`）
-7. 完成后可按 `p` 填写 rsync 参数，把 `repo/x86_64` 同步到远程；成功则写入 `~/.config/arch-expo/sync.toml`
+7. 完成后可按 `p` 填写 rsync 参数，把 `repo/x86_64` 同步到远程；成功则写入 `config/sync/`（`[config.sync]`）
 
 ## 运行
 
@@ -38,6 +38,12 @@ cargo run --release
 
 ## 配置与贡献
 
-扫描规则在仓库 `assets/`：`default.toml` 是全局名单，`default/programs/<程序>.toml` 是各程序规则（还可再拆 `<程序>/blacklist.toml` 这类字段文件）。用户名单示例是 `assets/config/`（与 `~/.config/arch-expo/` 一一对应）：`config.toml` 加 `programs/`。
+扫描规则在仓库 `assets/default.toml` 与 `assets/default/`，安装后在 `/usr/share/arch-expo/`。用户配置示例是 `assets/config/`（与 `~/.config/arch-expo/` 一一对应）：`config.toml` 整文件即 `[config]`，旁边 `config/package/`、`config/programs/`、`config/meta/`、`config/sync/`。
 
-启动时会在 `~/.config/arch-expo/` 写出 `config.toml`（若不存在）以及 `programs/_example.toml`、`default/programs/_example.toml`。给某个包加扫描规则：复制模板为 `assets/default/programs/<程序>.toml`，提交 PR。本机临时规则可放进 `~/.config/arch-expo/default/programs/`。详情见 `assets/README.md`。
+启动时会在 `~/.config/arch-expo/` 写出 `config.toml`（若不存在）以及 `config/{programs,meta,sync}/_example.toml`。扫描规则不会写入用户目录。`enable` 只改用户主 `config.toml`。详情见 `assets/README.md`。
+
+## 许可
+
+Copyright 2026 huzzleonliu
+
+本项目采用 [Apache License 2.0](LICENSE)。

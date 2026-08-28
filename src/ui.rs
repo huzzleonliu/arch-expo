@@ -393,7 +393,7 @@ fn draw_publish(f: &mut Frame, area: Rect, app: &App) {
     let dest = crate::sync::SyncConfig::from_fields(&app.publish_fields).dest();
     let mut lines = vec![
         Line::from(
-            "把导出目录里的 repo/x86_64 rsync 到远程。成功后写入 ~/.config/arch-expo/sync.toml。",
+            "把导出目录里的 repo/x86_64 rsync 到远程。成功后写入 ~/.config/arch-expo/config/sync/。",
         ),
         Line::from(format!("目标：{dest}")),
         Line::from(""),

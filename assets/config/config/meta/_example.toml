@@ -1,0 +1,14 @@
+# 用户侧仓库元数据模板。
+# 复制为 ~/.config/arch-expo/config/meta/init.toml（不要保留文件名里的 _）。
+# 对应 [config.meta]。首屏确认后程序会写这份文件。
+# 以 _ 开头的路径不会载入。
+#
+# 也可写成旁边的 config/meta.toml（整文件即 [config.meta]），或写在 config.toml 的 [meta]。
+
+# repo_name = "my-config-repo"
+# maintainer = "your-name"
+# url = "https://github.com/your-name/arch-expo"
+# pkgver = "0.1.0"
+# prefix = "arch-expo"
+# output_dir = "~/arch-expo-out"
+# description = "Exported local packages and configs"

@@ -1,11 +1,16 @@
-//! 仓库 `assets/` 与用户 `~/.config/arch-expo/` 的 TOML 加载。
+//! 仓库 `assets/` 与运行时两处落点的 TOML 加载。
 //!
-//! `assets/config/` 与 `~/.config/arch-expo/` 一一对应。
+//! - 扫描规则：`assets/default.toml` + `assets/default/` → 安装后 `/usr/share/arch-expo/`
+//! - 用户配置：`assets/config/` 与 `~/.config/arch-expo/` 一一对应
+//!
+//! 扫描规则树：`default.toml` → `[programs]` 在 `default/programs/`。
+//! 用户配置树：`config.toml` 整文件即 `[config]`；
+//! `config/{package,meta,sync,programs}/` → `[config.*]`。
 //!
 //! 点路径（类似 Lua `require`）：
-//! `programs.zsh.whitelist`
-//! → `programs/zsh.toml` 里的 `whitelist` 字段
-//! → 否则 `programs/zsh/whitelist.toml`（整文件即该表）
+//! `config.programs.zsh.whitelist`
+//! → `config/programs/zsh.toml` 里的 `whitelist` 字段
+//! → 否则 `config/programs/zsh/whitelist.toml`（整文件即该表）
 //!
 //! 以 `_` 开头的路径分量是模板，不会载入。
 
@@ -17,7 +22,7 @@ use anyhow::{Context, Result};
 use crate::list::FileList;
 use crate::privfs;
 use crate::rules::{FileRules, Rules};
-use crate::toml_fs::{self, DirSource, MapSource, PrefixedSource};
+use crate::toml_fs::{self, DirSource, MapSource};
 
 include!(concat!(env!("OUT_DIR"), "/embedded_config.rs"));
 
@@ -37,21 +42,29 @@ pub fn user_config_dir() -> PathBuf {
     privfs::real_home().join(".config/arch-expo")
 }
 
-/// 把内置示例写到用户配置目录（不覆盖已有 config.toml / list.toml）。
+/// 把用户配置示例写到 `~/.config/arch-expo/`（不覆盖已有 config.toml）。
+/// 扫描规则示例在 `/usr/share/arch-expo/`，不写入用户目录。
 pub fn ensure_user_examples() -> Result<()> {
     let dir = user_config_dir();
-    fs::create_dir_all(dir.join("programs")).with_context(|| format!("创建 {}", dir.display()))?;
-    fs::create_dir_all(dir.join("default/programs"))?;
+    fs::create_dir_all(dir.join("config/programs"))
+        .with_context(|| format!("创建 {}", dir.display()))?;
+    fs::create_dir_all(dir.join("config/meta"))?;
+    fs::create_dir_all(dir.join("config/sync"))?;
 
-    if let Some(text) = embedded("config/programs/_example.toml") {
-        fs::write(dir.join("programs/_example.toml"), text)?;
+    if let Some(text) = embedded("config/config/programs/_example.toml") {
+        fs::write(dir.join("config/programs/_example.toml"), text)?;
     }
-    if let Some(text) = embedded("default/programs/_example.toml") {
-        fs::write(dir.join("default/programs/_example.toml"), text)?;
+    if let Some(text) = embedded("config/config/meta/_example.toml") {
+        fs::write(dir.join("config/meta/_example.toml"), text)?;
+    }
+    if let Some(text) = embedded("config/config/sync/_example.toml") {
+        fs::write(dir.join("config/sync/_example.toml"), text)?;
+    }
+    if let Some(text) = embedded("config/config/sync/_example-pacman.toml") {
+        fs::write(dir.join("config/sync/_example-pacman.toml"), text)?;
     }
     let neu = dir.join("config.toml");
-    let old = dir.join("list.toml");
-    if !neu.is_file() && !old.is_file() {
+    if !neu.is_file() {
         if let Some(text) = embedded("config/config.toml") {
             fs::write(&neu, text)?;
         }
@@ -93,22 +106,30 @@ pub fn load_user_file_list(list_path: &Path) -> Result<Option<FileList>> {
         .and_then(|s| s.to_str())
         .unwrap_or("config.toml");
     let src = DirSource::new(parent);
-    // assets/config/ ↔ 用户配置目录：config.toml 与 programs/ 同级。
-    if name == "config.toml" {
-        let wrapped = PrefixedSource::new(src, "config");
-        if !toml_fs::source_has_tree(&wrapped, "config/config.toml") {
-            return Ok(None);
-        }
-        let doc = toml_fs::resolve_tree(&wrapped, "config/config.toml")
-            .with_context(|| format!("加载 {}", list_path.display()))?;
-        return Ok(Some(toml_fs::deserialize(doc)?));
-    }
     if !toml_fs::source_has_tree(&src, name) {
         return Ok(None);
     }
     let doc = toml_fs::resolve_tree(&src, name)
         .with_context(|| format!("加载 {}", list_path.display()))?;
     Ok(Some(toml_fs::deserialize(doc)?))
+}
+
+/// 合并后的用户配置树：`[config]` ← `config.toml` + `config/{package,meta,sync,programs}/`。
+pub fn load_user_tree() -> Result<toml::Value> {
+    let dir = user_config_dir();
+    toml_fs::resolve_tree(&DirSource::new(&dir), "config.toml").context("加载用户 config 树")
+}
+
+pub fn table_from<T: serde::de::DeserializeOwned>(
+    doc: &toml::Value,
+    key: &str,
+) -> Result<Option<T>> {
+    match doc.get("config").and_then(|c| c.get(key)) {
+        None => Ok(None),
+        Some(v) => Ok(Some(
+            toml_fs::deserialize(v.clone()).with_context(|| format!("解析 [config.{key}]"))?,
+        )),
+    }
 }
 
 fn extra_rule_roots() -> Vec<PathBuf> {
@@ -119,6 +140,7 @@ fn extra_rule_roots() -> Vec<PathBuf> {
         }
     }
     roots.push(PathBuf::from("/usr/share/arch-expo"));
+    // 用户可自行放置 default.toml 覆盖规则；程序不会往这里写 default。
     roots.push(user_config_dir());
     roots
 }
@@ -152,23 +174,31 @@ mod tests {
                 .unwrap()
                 .as_nanos()
         ));
-        fs::create_dir_all(dir.join("programs")).unwrap();
+        fs::create_dir_all(dir.join("config/programs")).unwrap();
         fs::write(
             dir.join("config.toml"),
-            "[packages]\nblacklist = [\"dconf\"]\n",
+            "[package]\nblacklist = [\"dconf\"]\n",
         )
         .unwrap();
         fs::write(
-            dir.join("programs/zsh.toml"),
+            dir.join("config/programs/zsh.toml"),
             "enable = true\n\n[whitelist]\nfile = [\"$HOME/.zshrc\"]\n",
+        )
+        .unwrap();
+        fs::create_dir_all(dir.join("config/meta")).unwrap();
+        fs::write(
+            dir.join("config/meta/init.toml"),
+            "repo_name = \"myrepo\"\n",
         )
         .unwrap();
         let list = load_user_file_list(&dir.join("config.toml"))
             .unwrap()
             .expect("should load");
-        assert_eq!(list.packages.blacklist, ["dconf"]);
-        assert_eq!(list.programs["zsh"].enable, Some(true));
-        assert_eq!(list.programs["zsh"].whitelist.file, ["$HOME/.zshrc"]);
+        assert_eq!(list.config.package.blacklist, ["dconf"]);
+        assert_eq!(list.config.programs["zsh"].enable, Some(true));
+        assert_eq!(list.config.programs["zsh"].whitelist.file, ["$HOME/.zshrc"]);
+        let tree = toml_fs::resolve_tree(&DirSource::new(&dir), "config.toml").unwrap();
+        assert_eq!(tree["config"]["meta"]["repo_name"].as_str(), Some("myrepo"));
         let _ = fs::remove_dir_all(&dir);
     }
 }

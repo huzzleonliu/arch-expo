@@ -33,22 +33,21 @@ _seed_user_config() {
   local src=/usr/share/arch-expo/config
   [[ -d "$src" && -d "$home_dir" ]] || return 0
 
-  mkdir -p "${dest}/programs" "${dest}/default/programs"
+  mkdir -p "${dest}/config/programs" "${dest}/config/meta" "${dest}/config/sync"
   if [[ ! -f "${dest}/config.toml" && -f "${src}/config.toml" ]]; then
     cp -a "${src}/config.toml" "${dest}/config.toml"
   fi
-  if [[ -d "${src}/programs" ]]; then
-    local f
-    for f in "${src}/programs/"*; do
-      [[ -e "$f" ]] || continue
-      [[ -e "${dest}/programs/$(basename "$f")" ]] && continue
-      cp -a "$f" "${dest}/programs/"
+  if [[ -d "${src}/config" ]]; then
+    local d f
+    for d in programs meta sync; do
+      [[ -d "${src}/config/${d}" ]] || continue
+      mkdir -p "${dest}/config/${d}"
+      for f in "${src}/config/${d}/"*; do
+        [[ -e "$f" ]] || continue
+        [[ -e "${dest}/config/${d}/$(basename "$f")" ]] && continue
+        cp -a "$f" "${dest}/config/${d}/"
+      done
     done
-  fi
-  if [[ ! -f "${dest}/default/programs/_example.toml" \
-        && -f /usr/share/arch-expo/default/programs/_example.toml ]]; then
-    cp -a /usr/share/arch-expo/default/programs/_example.toml \
-      "${dest}/default/programs/_example.toml"
   fi
   if [[ -n "$owner" && "$owner" != root ]]; then
     chown -R "${owner}:" "$dest" 2>/dev/null || true

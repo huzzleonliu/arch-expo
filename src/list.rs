@@ -1,8 +1,11 @@
-//! 用户覆盖名单：`~/.config/arch-expo/config.toml` + `programs/`。
+//! 用户覆盖名单：`~/.config/arch-expo/config.toml` + `config/programs/`。
 //!
-//! - `[programs.<包>.enable]`：是否默认勾选/备份该包
-//! - `[packages.blacklist]`：用户包级黑名单，与 enable 一起决定勾选
+//! 合并后的表是 `[config]`：
+//! - `[config.programs.<包>.enable]`：是否默认勾选/备份该包
+//! - `[config.package.blacklist]`：用户包级黑名单，与 enable 一起决定勾选
 //! - 路径 whitelist/blacklist：扫描结果的强制加入/移出
+//!
+//! 磁盘上 `config.toml` 的表体就是 `[config]`，所以文件里写 `[programs.zsh]`、`[package]`。
 //!
 //! 勾选优先级：`enable = true` 强制勾选；`enable = false` 或 list/default
 //! 包黑名单则不勾选；否则按 ~/.config 痕迹预勾选。
@@ -26,8 +29,8 @@ pub const EXAMPLE_TOML: &str = include_str!("../assets/config/config.toml");
 
 const LIST_HEADER: &str = "\
 # arch-expo 用户名单（程序只改已有 enable，或给勾选中的包补上 enable=true）
-# 未勾选的包不会写入；路径规则和注释会保留
-# packages.blacklist 与 enable=false 都表示不备份该包
+# 本文件整文件即 [config]；未勾选的包不会写入；路径规则和注释会保留
+# [package].blacklist 与 enable=false 都表示不备份该包
 # enable=true 可覆盖 default.toml 的包黑名单
 ";
 
@@ -68,11 +71,17 @@ impl PackageSection {
 }
 
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
-pub struct FileList {
+pub struct ConfigRoot {
     #[serde(default, skip_serializing_if = "PackageSection::is_empty")]
-    pub packages: PackageSection,
+    pub package: PackageSection,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub programs: BTreeMap<String, ProgramList>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+pub struct FileList {
+    #[serde(default)]
+    pub config: ConfigRoot,
 }
 
 #[derive(Debug, Clone)]
@@ -105,7 +114,8 @@ impl UserList {
     }
 
     pub fn parse(text: &str) -> Result<Self> {
-        let raw: FileList = toml::from_str(text).context("解析用户 config.toml")?;
+        let v: toml::Value = toml::from_str(text).context("解析用户 config.toml")?;
+        let raw = file_list_from_value(v)?;
         Self::from_raw(raw)
     }
 
@@ -115,12 +125,12 @@ impl UserList {
     }
 
     pub fn enable(&self, pkg: &str) -> Option<bool> {
-        if let Some(en) = self.raw.programs.get(pkg).and_then(|p| p.enable) {
+        if let Some(en) = self.raw.config.programs.get(pkg).and_then(|p| p.enable) {
             return Some(en);
         }
         let base = crate::rules::rules().pkg_base_name(pkg);
         if base != pkg {
-            if let Some(en) = self.raw.programs.get(base).and_then(|p| p.enable) {
+            if let Some(en) = self.raw.config.programs.get(base).and_then(|p| p.enable) {
                 return Some(en);
             }
         }
@@ -130,7 +140,8 @@ impl UserList {
     pub fn is_pkg_blacklisted(&self, pkg: &str) -> bool {
         let names = [pkg, crate::rules::rules().pkg_base_name(pkg)];
         self.raw
-            .packages
+            .config
+            .package
             .blacklist
             .iter()
             .any(|b| names.iter().any(|n| b.eq_ignore_ascii_case(n)))
@@ -175,8 +186,19 @@ impl UserList {
     }
 }
 
+fn file_list_from_value(v: toml::Value) -> Result<FileList> {
+    if v.get("config").is_some() {
+        crate::toml_fs::deserialize(v)
+    } else {
+        Ok(FileList {
+            config: crate::toml_fs::deserialize(v)?,
+        })
+    }
+}
+
 fn compile_programs(raw: &FileList) -> Result<Vec<CompiledProgram>> {
     let mut programs: Vec<CompiledProgram> = raw
+        .config
         .programs
         .iter()
         .map(|(name, p)| {
@@ -415,14 +437,7 @@ pub fn user_list_path() -> PathBuf {
             return PathBuf::from(p);
         }
     }
-    let dir = crate::cfg::user_config_dir();
-    let neu = dir.join("config.toml");
-    let old = dir.join("list.toml");
-    if !neu.is_file() && old.is_file() {
-        old
-    } else {
-        neu
-    }
+    crate::cfg::user_config_dir().join("config.toml")
 }
 
 pub fn load() -> Result<Option<UserList>> {
@@ -616,7 +631,7 @@ mod tests {
     #[test]
     fn enable_and_package_blacklist() {
         let text = r#"
-[packages]
+[package]
 blacklist = ["dconf"]
 
 [programs.zsh]
@@ -639,7 +654,7 @@ enable = false
 # keep this header
 # second line
 
-[packages]
+[package]
 blacklist = [\"dconf\"] # inline
 
 [programs.zsh]

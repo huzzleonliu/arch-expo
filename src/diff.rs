@@ -541,12 +541,14 @@ pub fn should_precheck_package(pkg: &str, xdg: &HashSet<String>, dots: &HashSet<
     dots.contains(pkg) || dots.contains(pkg_base_name(pkg)) || package_matches_xdg(pkg, xdg)
 }
 
-/// 勾选：list enable 优先，其次 list/default 包黑名单，否则按配置痕迹。
+/// 勾选：list enable 优先，其次 list/default 包黑名单；
+/// 若 `previous` 非空则按上次导出仓库里的包勾选，否则按配置痕迹。
 pub fn package_should_check(
     pkg: &str,
     xdg: &HashSet<String>,
     dots: &HashSet<String>,
     list: Option<&crate::list::UserList>,
+    previous: Option<&HashSet<String>>,
 ) -> bool {
     if let Some(list) = list {
         if let Some(en) = list.enable(pkg) {
@@ -558,6 +560,11 @@ pub fn package_should_check(
     }
     if rules().is_package_blacklisted(pkg) {
         return false;
+    }
+    if let Some(prev) = previous {
+        if !prev.is_empty() {
+            return prev.contains(pkg) || prev.contains(pkg_base_name(pkg));
+        }
     }
     should_precheck_package(pkg, xdg, dots)
 }
@@ -905,7 +912,7 @@ mod tests {
         let empty = HashSet::new();
         let list = crate::list::UserList::parse(
             r#"
-[packages]
+[package]
 blacklist = ["go"]
 
 [programs.dconf]
@@ -917,13 +924,51 @@ enable = false
         )
         .unwrap();
 
-        assert!(package_should_check("dconf", &empty, &empty, Some(&list)));
-        assert!(!package_should_check("zsh", &empty, &empty, Some(&list)));
-        assert!(!package_should_check("go", &empty, &empty, Some(&list)));
-        assert!(!package_should_check("dconf", &empty, &empty, None));
+        assert!(package_should_check(
+            "dconf",
+            &empty,
+            &empty,
+            Some(&list),
+            None
+        ));
+        assert!(!package_should_check(
+            "zsh",
+            &empty,
+            &empty,
+            Some(&list),
+            None
+        ));
+        assert!(!package_should_check(
+            "go",
+            &empty,
+            &empty,
+            Some(&list),
+            None
+        ));
+        assert!(!package_should_check("dconf", &empty, &empty, None, None));
         assert!(!package_blocked_from_backup("dconf", Some(&list)));
         assert!(package_blocked_from_backup("zsh", Some(&list)));
         assert!(package_blocked_from_backup("dconf", None));
         assert!(!package_blocked_from_backup("zsh", None));
+    }
+
+    #[test]
+    fn package_check_uses_previous_export() {
+        let empty = HashSet::new();
+        let prev: HashSet<String> = ["zsh", "niri"].into_iter().map(String::from).collect();
+        assert!(package_should_check(
+            "zsh",
+            &empty,
+            &empty,
+            None,
+            Some(&prev)
+        ));
+        assert!(!package_should_check(
+            "ffmpeg",
+            &empty,
+            &empty,
+            None,
+            Some(&prev)
+        ));
     }
 }

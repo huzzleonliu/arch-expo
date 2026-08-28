@@ -6,7 +6,7 @@ pkgrel=1
 pkgdesc="TUI：从本机已装包与配置差异导出带配置的 Arch 仓库"
 arch=('x86_64')
 url="https://github.com/huzzleonliu/arch-expo"
-license=('MIT')
+license=('Apache-2.0')
 depends=('gcc-libs' 'glibc' 'pacman')
 makedepends=('cargo' 'git')
 options=('!lto')
@@ -39,6 +39,8 @@ package() {
 
   install -Dm755 "${CARGO_TARGET_DIR}/release/arch-expo" \
     "${pkgdir}/usr/bin/arch-expo"
+  install -Dm644 LICENSE \
+    "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
 
   # 扫描规则：运行时与内置规则合并（cfg::extra_rule_roots）
   install -Dm644 assets/default.toml \
@@ -50,12 +52,7 @@ package() {
   install -d "${pkgdir}/usr/share/arch-expo/config"
   cp -a assets/config/. "${pkgdir}/usr/share/arch-expo/config/"
 
-  # 新用户家目录骨架
-  install -d "${pkgdir}/etc/skel/.config/arch-expo/programs"
-  install -d "${pkgdir}/etc/skel/.config/arch-expo/default/programs"
+  # 新用户家目录骨架：只有用户配置，扫描规则在 /usr/share/arch-expo/
+  install -d "${pkgdir}/etc/skel/.config/arch-expo/config/programs"
   cp -a assets/config/. "${pkgdir}/etc/skel/.config/arch-expo/"
-  if [[ -f assets/default/programs/_example.toml ]]; then
-    install -Dm644 assets/default/programs/_example.toml \
-      "${pkgdir}/etc/skel/.config/arch-expo/default/programs/_example.toml"
-  fi
 }

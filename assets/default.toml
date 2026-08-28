@@ -6,12 +6,11 @@
 # 否则 zsh/whitelist.toml（整文件即该表）。
 # 以 _ 开头的路径是模板，不会载入。欢迎按程序拆文件提交 PR。
 #
-# 运行时还会合并：
-#   /usr/share/arch-expo/default.toml 与 default/programs/
-#   ~/.config/arch-expo/default.toml 与 default/programs/
+# 安装后规则在 /usr/share/arch-expo/default.toml 与 default/programs/。
+# 可选再叠用户自己放的 ~/.config/arch-expo/default.toml（程序不会写入这份）。
 #
 # 用户名单见 assets/config/（运行时为 ~/.config/arch-expo/）
-#   config.toml 与 programs/。
+#   config.toml 整文件即 [config]；config/{package,meta,sync,programs}/ → [config.*]。
 #
 # 判定顺序（单个文件）：
 #   1. 路径落在某程序 tree 且 mode = "whitelist"
