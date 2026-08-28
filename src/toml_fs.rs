@@ -85,7 +85,7 @@ fn collect_tomls(dir: &Path, rel: &str, out: &mut Vec<String>) {
     }
 }
 
-pub fn parse_value(text: &str) -> Result<Value> {
+fn parse_value(text: &str) -> Result<Value> {
     toml::from_str(text).context("解析 TOML")
 }
 

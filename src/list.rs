@@ -1,17 +1,8 @@
 //! 用户覆盖名单：`~/.config/arch-expo/config.toml` + `config/programs/`。
+//! 磁盘上 `config.toml` 的表体就是 `[config]`（写 `[programs.zsh]`、`[package]`）。
 //!
-//! 合并后的表是 `[config]`：
-//! - `[config.programs.<包>.enable]`：是否默认勾选/备份该包
-//! - `[config.package.blacklist]`：用户包级黑名单，与 enable 一起决定勾选
-//! - 路径 whitelist/blacklist：扫描结果的强制加入/移出
-//!
-//! 磁盘上 `config.toml` 的表体就是 `[config]`，所以文件里写 `[programs.zsh]`、`[package]`。
-//!
-//! 勾选优先级：`enable = true` 强制勾选；`enable = false` 或 list/default
-//! 包黑名单则不勾选；否则按 ~/.config 痕迹预勾选。
-//!
-//! 写回 config.toml 时只改 enable 的值，保留注释和其它字段；
-//! 未勾选的包不会新建条目（没有 enable 时仍按痕迹预勾选）。
+//! 勾选：`enable = true` 强制勾；`enable = false` 或包黑名单不勾；否则按 ~/.config 痕迹。
+//! 写回只改 enable，不整文件重写，也不给未勾选的包加条目。
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -19,7 +10,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 use regex::Regex;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use toml_edit::{value, DocumentMut, Item, Table};
 use walkdir::WalkDir;
 
@@ -27,58 +18,39 @@ use crate::privfs;
 
 pub const EXAMPLE_TOML: &str = include_str!("../assets/config/config.toml");
 
-const LIST_HEADER: &str = "\
-# arch-expo 用户名单（程序只改已有 enable，或给勾选中的包补上 enable=true）
-# 本文件整文件即 [config]；未勾选的包不会写入；路径规则和注释会保留
-# [package].blacklist 与 enable=false 都表示不备份该包
-# enable=true 可覆盖 default.toml 的包黑名单
-";
-
-#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 pub struct PathLists {
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(default)]
     pub folder: Vec<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(default)]
     pub file: Vec<String>,
 }
 
-impl PathLists {
-    pub(crate) fn is_empty(&self) -> bool {
-        self.folder.is_empty() && self.file.is_empty()
-    }
-}
-
-#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 pub struct ProgramList {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub enable: Option<bool>,
-    #[serde(default, skip_serializing_if = "PathLists::is_empty")]
+    #[serde(default)]
     pub whitelist: PathLists,
-    #[serde(default, skip_serializing_if = "PathLists::is_empty")]
+    #[serde(default)]
     pub blacklist: PathLists,
 }
 
-#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 pub struct PackageSection {
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(default)]
     pub blacklist: Vec<String>,
 }
 
-impl PackageSection {
-    fn is_empty(&self) -> bool {
-        self.blacklist.is_empty()
-    }
-}
-
-#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 pub struct ConfigRoot {
-    #[serde(default, skip_serializing_if = "PackageSection::is_empty")]
+    #[serde(default)]
     pub package: PackageSection,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[serde(default)]
     pub programs: BTreeMap<String, ProgramList>,
 }
 
-#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 pub struct FileList {
     #[serde(default)]
     pub config: ConfigRoot,
@@ -106,13 +78,6 @@ pub struct UserList {
 }
 
 impl UserList {
-    pub fn empty() -> Self {
-        Self {
-            raw: FileList::default(),
-            compiled: Vec::new(),
-        }
-    }
-
     pub fn parse(text: &str) -> Result<Self> {
         let v: toml::Value = toml::from_str(text).context("解析用户 config.toml")?;
         let raw = file_list_from_value(v)?;
@@ -465,9 +430,7 @@ pub fn sync_package_enables(
         String::new()
     };
     let source = if original.trim().is_empty() {
-        crate::cfg::embedded("config/config.toml")
-            .unwrap_or(LIST_HEADER)
-            .to_string()
+        EXAMPLE_TOML.to_string()
     } else {
         original.clone()
     };

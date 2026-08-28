@@ -114,7 +114,7 @@ fn nonempty(s: String, fallback: String) -> String {
     }
 }
 
-pub fn sanitize_pkg_fragment(name: &str) -> String {
+fn sanitize_pkg_fragment(name: &str) -> String {
     let s: String = name
         .to_ascii_lowercase()
         .chars()
@@ -136,11 +136,11 @@ pub fn sanitize_pkg_fragment(name: &str) -> String {
     }
 }
 
-pub fn meta_dir() -> PathBuf {
+fn meta_dir() -> PathBuf {
     crate::cfg::user_config_dir().join("config/meta")
 }
 
-pub fn meta_init_path() -> PathBuf {
+fn meta_init_path() -> PathBuf {
     meta_dir().join("init.toml")
 }
 
@@ -162,14 +162,14 @@ pub fn save(meta: &Metadata) -> Result<()> {
     save_to(&meta_init_path(), meta)
 }
 
-pub fn load_from(path: &Path) -> Result<Metadata> {
+fn load_from(path: &Path) -> Result<Metadata> {
     let text = fs::read_to_string(path).with_context(|| format!("读取 {}", path.display()))?;
     let meta: Metadata =
         toml::from_str(&text).with_context(|| format!("解析 {}", path.display()))?;
     Ok(meta.overlay_defaults())
 }
 
-pub fn save_to(path: &Path, meta: &Metadata) -> Result<()> {
+fn save_to(path: &Path, meta: &Metadata) -> Result<()> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).with_context(|| format!("创建 {}", parent.display()))?;
     }
@@ -181,7 +181,7 @@ pub fn save_to(path: &Path, meta: &Metadata) -> Result<()> {
     Ok(())
 }
 
-pub fn valid_pkgname(name: &str) -> bool {
+fn valid_pkgname(name: &str) -> bool {
     !name.is_empty()
         && name.chars().all(|c| {
             c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '@' | '.' | '_' | '+' | '-')

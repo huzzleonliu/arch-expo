@@ -210,7 +210,7 @@ pub fn save(cfg: &SyncConfig) -> Result<()> {
     Ok(())
 }
 
-pub fn load_from(path: &Path) -> Result<SyncConfig> {
+fn load_from(path: &Path) -> Result<SyncConfig> {
     if !path.is_file() {
         return Ok(SyncConfig::default());
     }
@@ -218,7 +218,7 @@ pub fn load_from(path: &Path) -> Result<SyncConfig> {
     toml::from_str(&text).with_context(|| format!("解析 {}", path.display()))
 }
 
-pub fn save_to(path: &Path, cfg: &SyncConfig) -> Result<()> {
+fn save_to(path: &Path, cfg: &SyncConfig) -> Result<()> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).with_context(|| format!("创建 {}", parent.display()))?;
     }

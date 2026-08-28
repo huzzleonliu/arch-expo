@@ -63,10 +63,8 @@ impl PackageManager {
         let foreign = query_pairs(&self.pacman, &["-Qm"])?;
         let all = query_pairs(&self.pacman, &["-Q"])?;
 
-        let explicit_names: std::collections::HashSet<_> =
-            explicit.iter().map(|(n, _)| n.clone()).collect();
-        let foreign_names: std::collections::HashSet<_> =
-            foreign.iter().map(|(n, _)| n.clone()).collect();
+        let explicit_names: HashSet<_> = explicit.iter().map(|(n, _)| n.clone()).collect();
+        let foreign_names: HashSet<_> = foreign.iter().map(|(n, _)| n.clone()).collect();
 
         Ok(all
             .into_iter()

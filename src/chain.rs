@@ -1,4 +1,4 @@
-//! 从已改动的配置里解析 Include / source 等引用，把链条上的文件一并纳入。
+//! 从已改动的配置里解析 Include / source / `.` 引用，把链条上的文件一并纳入。
 
 use std::collections::HashSet;
 use std::fs;
@@ -10,6 +10,7 @@ use regex::Regex;
 use crate::diff::{ChangeKind, FileChange};
 use crate::pm::PackageManager;
 use crate::privfs;
+use crate::rules::rules;
 
 pub fn expand_includes(
     pm: &PackageManager,
@@ -78,9 +79,9 @@ fn enqueue(
     via: &Path,
 ) -> Result<()> {
     let path = crate::privfs::normalize_path(&path);
-    if crate::diff::is_probably_secret(&path)
-        || crate::diff::is_machine_local(&path)
-        || crate::diff::is_noise(&path)
+    if rules().is_probably_secret(&path)
+        || rules().is_machine_local(&path)
+        || rules().is_noise(&path)
     {
         return Ok(());
     }
@@ -91,10 +92,7 @@ fn enqueue(
         return Ok(());
     }
 
-    let owner = pm.owns(&path.to_string_lossy())?.or_else(|| {
-        // -Qo 失败时仍尝试：若文件相对 mtree 未改，则不必收录
-        None
-    });
+    let owner = pm.owns(&path.to_string_lossy())?;
 
     let kind = if owner.is_some() {
         // 有主：仅当内容与数据库不一致才算改动；否则只是被引用的原版文件
@@ -142,7 +140,7 @@ fn expand_path(parent: &Path, raw: &str) -> Vec<PathBuf> {
 }
 
 fn owner_skip_non_config(path: &Path) -> bool {
-    !crate::diff::is_config_like(path)
+    !rules().is_config_like(path)
         && path
             .extension()
             .and_then(|s| s.to_str())

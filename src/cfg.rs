@@ -94,7 +94,7 @@ pub fn load_rules() -> Result<Rules> {
         toml_fs::merge_value(&mut doc, overlay);
     }
     let raw: FileRules = toml_fs::deserialize(doc)?;
-    Rules::from_file_rules(raw)
+    Ok(Rules::from_file_rules(raw))
 }
 
 pub fn load_user_file_list(list_path: &Path) -> Result<Option<FileList>> {

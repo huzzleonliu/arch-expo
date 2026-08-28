@@ -13,7 +13,7 @@ use crossterm::terminal::{
 use ratatui::backend::CrosstermBackend;
 use ratatui::Terminal;
 
-use crate::diff::{scan_selected_with, FileChange};
+use crate::diff::{scan_selected, FileChange};
 use crate::meta::Metadata;
 use crate::pack::{write_repo, PackResult};
 use crate::pm::{Package, PackageManager};
@@ -412,7 +412,7 @@ impl App {
         let started = Instant::now();
         let mut last_draw: Option<Instant> = None;
         let mut last_msg = String::new();
-        match scan_selected_with(&pm, &selected, &installed, |p| {
+        match scan_selected(&pm, &selected, &installed, |p| {
             let msg_changed = p.message != last_msg;
             let due = last_draw
                 .map(|t| t.elapsed() >= Duration::from_millis(80))
@@ -431,13 +431,13 @@ impl App {
                 self.screen = Screen::Diffs;
                 self.status = if extra > 0 {
                     format!(
-                        "发现 {} 处改动（另扫了 {} 个有配置痕迹的依赖包）。列表已写到桌面 arch-expo-scan.txt。空格勾选，Enter 进入构建确认。",
+                        "发现 {} 处改动（另扫了 {} 个有配置痕迹的依赖包）。空格勾选，Enter 进入构建确认。",
                         self.changes.len(),
                         extra
                     )
                 } else {
                     format!(
-                        "发现 {} 处改动。列表已写到桌面 arch-expo-scan.txt。空格勾选，Enter 进入构建确认。",
+                        "发现 {} 处改动。空格勾选，Enter 进入构建确认。",
                         self.changes.len()
                     )
                 };

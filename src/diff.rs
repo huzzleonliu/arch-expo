@@ -1,5 +1,8 @@
-//! 把本机文件与 pacman 数据库里的「标准包内容」比对，找出配置改动。
-//! 白/黑名单见 `assets/default.toml` 与 `assets/default/programs/`，由 `crate::rules` 加载。
+//! 把本机文件与 pacman mtree 比对，找出配置改动。
+//!
+//! 扫描顺序：勾选包及其有配置痕迹的依赖 → mtree 校验和 → /etc 补集 →
+//! ~/.config → Include/source 链 → 用户 config.toml 白/黑名单。
+//! 规则在 `crate::rules`（default.toml），不在本模块硬编码。
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs;
@@ -62,15 +65,8 @@ struct MtreeIndex {
     hashes: HashMap<PathBuf, String>,
 }
 
+/// 扫描勾选包（及有配置痕迹的依赖）：mtree → /etc → ~/.config → Include 链 → 用户名单。
 pub fn scan_selected(
-    pm: &PackageManager,
-    selected: &[Package],
-    installed: &[Package],
-) -> Result<Vec<FileChange>> {
-    scan_selected_with(pm, selected, installed, |_| {})
-}
-
-pub fn scan_selected_with(
     pm: &PackageManager,
     selected: &[Package],
     installed: &[Package],
@@ -142,14 +138,9 @@ pub fn scan_selected_with(
     report(&progress);
     apply_user_list(&mut out, &mut seen)?;
 
-    let dump_path = dump_scan_debug_list(&out).ok();
-
     progress.found = out.len();
     progress.message = "扫描完成".into();
-    progress.detail = match &dump_path {
-        Some(p) => format!("共 {} 处改动；列表 {}", out.len(), p.display()),
-        None => format!("共 {} 处改动", out.len()),
-    };
+    progress.detail = format!("共 {} 处改动", out.len());
     report(&progress);
     Ok(out)
 }
@@ -184,49 +175,6 @@ fn apply_user_list(out: &mut Vec<FileChange>, seen: &mut HashSet<PathBuf>) -> Re
         });
     }
     Ok(())
-}
-
-/// 调试：把最终扫描列表写到桌面，方便对照筛规则。
-fn dump_scan_debug_list(changes: &[FileChange]) -> Result<PathBuf> {
-    let home = crate::privfs::real_home();
-    let desktop = std::env::var("XDG_DESKTOP_DIR")
-        .ok()
-        .filter(|s| !s.is_empty())
-        .map(PathBuf::from)
-        .filter(|p| p.is_dir())
-        .unwrap_or_else(|| {
-            let d = home.join("Desktop");
-            if d.is_dir() {
-                d
-            } else {
-                home
-            }
-        });
-    let dest = desktop.join("arch-expo-scan.txt");
-    let mut lines = Vec::with_capacity(changes.len() + 4);
-    lines.push(format!("# arch-expo 扫描结果  {} 项", changes.len()));
-    lines.push("# kind\towner\tvia\tpath".into());
-    let mut rows: Vec<_> = changes.iter().collect();
-    rows.sort_by(|a, b| {
-        let oa = a.owner.as_deref().unwrap_or("");
-        let ob = b.owner.as_deref().unwrap_or("");
-        oa.cmp(ob).then_with(|| a.path.cmp(&b.path))
-    });
-    for ch in rows {
-        lines.push(format!(
-            "{}\t{}\t{}\t{}",
-            ch.kind.label(),
-            ch.owner.as_deref().unwrap_or("-"),
-            ch.via
-                .as_ref()
-                .map(|p| p.display().to_string())
-                .unwrap_or_else(|| "-".into()),
-            ch.path.display()
-        ));
-    }
-    fs::write(&dest, lines.join("\n") + "\n")
-        .with_context(|| format!("写入 {}", dest.display()))?;
-    Ok(dest)
 }
 
 /// 勾选包 + 其依赖/可选依赖里「看起来有配置」的已装包。
@@ -462,17 +410,12 @@ fn collect_user_config(
     Ok(())
 }
 
-pub fn config_dir_aliases(pkg: &str) -> Vec<String> {
+fn config_dir_aliases(pkg: &str) -> Vec<String> {
     rules().config_dir_aliases(pkg)
 }
 
-/// 去掉常见 VCS/二进制后缀后再做目录名比对。
-pub fn pkg_base_name(pkg: &str) -> &str {
+fn pkg_base_name(pkg: &str) -> &str {
     rules().pkg_base_name(pkg)
-}
-
-fn generic_xdg_name(name: &str) -> bool {
-    rules().ignore_xdg_name(name)
 }
 
 /// ~/.config 下目录名和普通文件的 stem（小写）。跳过桌面环境随便生成的目录。
@@ -499,7 +442,7 @@ pub fn collect_xdg_stems() -> HashSet<String> {
             name.into_owned()
         };
         let key = stem.to_ascii_lowercase();
-        if key.is_empty() || generic_xdg_name(&key) {
+        if key.is_empty() || rules().ignore_xdg_name(&key) {
             continue;
         }
         stems.insert(key);
@@ -594,19 +537,19 @@ fn dep_has_config_trace(pkg: &str, xdg: &HashSet<String>, dots: &HashSet<String>
         .any(|d| d.is_dir() && d != Path::new("/etc") && d != Path::new("/etc/"))
 }
 
-pub fn is_config_like(path: &Path) -> bool {
+fn is_config_like(path: &Path) -> bool {
     rules().is_config_like(path)
 }
 
-pub fn is_machine_local(path: &Path) -> bool {
+fn is_machine_local(path: &Path) -> bool {
     rules().is_machine_local(path)
 }
 
-pub fn is_probably_secret(path: &Path) -> bool {
+fn is_probably_secret(path: &Path) -> bool {
     rules().is_probably_secret(path)
 }
 
-pub fn is_noise(path: &Path) -> bool {
+fn is_noise(path: &Path) -> bool {
     rules().is_noise(path)
 }
 

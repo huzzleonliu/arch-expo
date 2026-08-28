@@ -1,4 +1,5 @@
-//! 根据勾选的包与文件改动，写出可 makepkg / repo-add 的目录树。
+//! 根据勾选包与文件改动写出可 makepkg / repo-add 的目录树：
+//! 各 overlay PKGBUILD → 元包 → 可选立刻构建。
 
 use std::collections::{BTreeMap, HashSet};
 use std::fs;

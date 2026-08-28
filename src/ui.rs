@@ -1,4 +1,4 @@
-//! ratatui 绘制。
+//! ratatui 绘制；状态机在 `app`。
 
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};

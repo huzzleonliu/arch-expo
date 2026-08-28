@@ -1,10 +1,10 @@
-//! 扫描白/黑名单：仓库 `assets/default.toml` + `assets/default/programs/`。
+//! 扫描白/黑名单。数据来自 `assets/default.toml` + `default/programs/`，
+//! 安装后再叠 `/usr/share/arch-expo/`；用户可自行在配置目录放 `default.toml` 覆盖。
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
-use anyhow::{Context, Result};
 use serde::Deserialize;
 
 static RULES: OnceLock<Rules> = OnceLock::new();
@@ -151,12 +151,7 @@ pub struct Rules {
 }
 
 impl Rules {
-    pub fn parse(text: &str) -> Result<Self> {
-        let raw: FileRules = toml::from_str(text).context("解析扫描规则 TOML")?;
-        Self::from_file_rules(raw)
-    }
-
-    pub(crate) fn from_file_rules(raw: FileRules) -> Result<Self> {
+    pub(crate) fn from_file_rules(raw: FileRules) -> Self {
         let mut programs: Vec<ProgramRules> = raw
             .programs
             .into_iter()
@@ -183,7 +178,7 @@ impl Rules {
             .into_iter()
             .map(|s| s.to_ascii_lowercase())
             .collect();
-        Ok(Self {
+        Self {
             scan: raw.global.scan,
             package_blacklist,
             whitelist: raw.global.whitelist,
@@ -191,7 +186,7 @@ impl Rules {
             secrets: raw.global.secrets,
             machine: raw.global.machine,
             programs,
-        })
+        }
     }
 
     pub fn pkg_base_name<'a>(&self, pkg: &'a str) -> &'a str {
@@ -483,8 +478,6 @@ fn tree_root(path: &Path, spec: Option<&TreeSpec>) -> Option<PathBuf> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-
     #[test]
     fn default_toml_parses() {
         let r = crate::cfg::load_rules().unwrap();
