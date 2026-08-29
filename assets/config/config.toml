@@ -15,18 +15,26 @@
 #
 # 更具体的文件覆盖较粗的；以 _ 开头的路径是模板，不会载入。
 #
-# 程序只会改已有 enable 的值，或给当前勾选中的包补上 enable = true；
-# 不会整文件重写，也不会给未勾选的包加 enable = false。
-# 开始扫描时会再按勾选同步一次。拆开的 config/programs/*.toml 不会被改 enable。
+# 程序只会改已有 export / install 的值，或给当前勾选中的包补上对应键；
+# 不会整文件重写。export = false 且本来就不会预勾选的空段会删掉；
+# install = false 会保留。拆开的 config/programs/*.toml 不会被改这两个键。
+# 进入安装页 / 开始扫描 / 按 c 时会再按勾选同步一次。
 # 首屏确认后写 config/meta/init.toml；发布成功后写 config/sync/init.toml 与 pacman.toml。
 #
-# enable：
-#   true  — 勾选并备份（可覆盖 default.toml 的包黑名单）
-#   false — 不勾选、不备份（取消一个已在名单里的包时才会写成 false）
-# 未写 enable 时：若包名在 [package.blacklist] 或 default 包黑名单里则不勾，
+# export：
+#   true  — 勾选并备份配置（可覆盖 default.toml 的包黑名单，不能覆盖 [package.blacklist]）
+#   false — 不转移配置（取消一个已在名单里的包时才会写成 false）
+# 未写 export 时：若包名在 [package.blacklist] 或 default 包黑名单里则不勾，
 # 否则按 ~/.config 痕迹预勾选；若输出目录里已有上次导出仓库，则按仓库里的包勾选。
 #
-# [package.blacklist] 与 enable=false 同类，适合一批包一起关掉。
+# install：
+#   true  — 新机安装页勾选
+#   false — 新机不装
+# 未写 install 且未锁定 → 不勾选安装。
+# [package.install_blacklist] 优先于 install=true 和转移配置锁定。
+#
+# [package.blacklist] 优先于 export=true，一批包关掉转移配置。
+# [package.install_blacklist] 一批包关掉新机安装。
 #
 # 路径规则（完整路径，可用 ~、$HOME、$XDG_* 和 * ? **）：
 #   whitelist 命中 → 扫描结果里必定加入
@@ -37,9 +45,11 @@
 
 # [package]
 # blacklist = ["dconf", "libaccounts-glib"]
+# install_blacklist = ["jack2", "pipewire-jack"]
 
 # [programs.zsh]
-# enable = true
+# export = true
+# install = true
 #
 # [programs.zsh.whitelist]
 # file = [

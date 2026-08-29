@@ -23,6 +23,7 @@ use crate::list::FileList;
 use crate::privfs;
 use crate::rules::{FileRules, Rules};
 use crate::toml_fs::{self, DirSource, MapSource};
+use crate::{tr, tr_fmt};
 
 include!(concat!(env!("OUT_DIR"), "/embedded_config.rs"));
 
@@ -47,7 +48,7 @@ pub fn user_config_dir() -> PathBuf {
 pub fn ensure_user_examples() -> Result<()> {
     let dir = user_config_dir();
     fs::create_dir_all(dir.join("config/programs"))
-        .with_context(|| format!("创建 {}", dir.display()))?;
+        .with_context(|| tr_fmt!("创建 {}", "create {}", dir.display()))?;
     fs::create_dir_all(dir.join("config/meta"))?;
     fs::create_dir_all(dir.join("config/sync"))?;
 
@@ -83,14 +84,15 @@ fn embedded_source() -> MapSource {
 
 pub fn load_rules() -> Result<Rules> {
     let src = embedded_source();
-    let mut doc = toml_fs::resolve_tree(&src, "default.toml").context("加载内置 default.toml")?;
+    let mut doc = toml_fs::resolve_tree(&src, "default.toml")
+        .context(tr!("加载内置 default.toml", "load built-in default.toml"))?;
     for root in extra_rule_roots() {
         let extra = DirSource::new(&root);
         if !toml_fs::source_has_tree(&extra, "default.toml") {
             continue;
         }
         let overlay = toml_fs::resolve_tree(&extra, "default.toml")
-            .with_context(|| format!("加载 {}", root.display()))?;
+            .with_context(|| tr_fmt!("加载 {}", "load {}", root.display()))?;
         toml_fs::merge_value(&mut doc, overlay);
     }
     let raw: FileRules = toml_fs::deserialize(doc)?;
@@ -110,14 +112,15 @@ pub fn load_user_file_list(list_path: &Path) -> Result<Option<FileList>> {
         return Ok(None);
     }
     let doc = toml_fs::resolve_tree(&src, name)
-        .with_context(|| format!("加载 {}", list_path.display()))?;
+        .with_context(|| tr_fmt!("加载 {}", "load {}", list_path.display()))?;
     Ok(Some(toml_fs::deserialize(doc)?))
 }
 
 /// 合并后的用户配置树：`[config]` ← `config.toml` + `config/{package,meta,sync,programs}/`。
 pub fn load_user_tree() -> Result<toml::Value> {
     let dir = user_config_dir();
-    toml_fs::resolve_tree(&DirSource::new(&dir), "config.toml").context("加载用户 config 树")
+    toml_fs::resolve_tree(&DirSource::new(&dir), "config.toml")
+        .context(tr!("加载用户 config 树", "load user config tree"))
 }
 
 pub fn table_from<T: serde::de::DeserializeOwned>(
@@ -126,9 +129,9 @@ pub fn table_from<T: serde::de::DeserializeOwned>(
 ) -> Result<Option<T>> {
     match doc.get("config").and_then(|c| c.get(key)) {
         None => Ok(None),
-        Some(v) => Ok(Some(
-            toml_fs::deserialize(v.clone()).with_context(|| format!("解析 [config.{key}]"))?,
-        )),
+        Some(v) => Ok(Some(toml_fs::deserialize(v.clone()).with_context(
+            || tr_fmt!("解析 [config.{key}]", "parse [config.{key}]"),
+        )?)),
     }
 }
 
@@ -182,7 +185,7 @@ mod tests {
         .unwrap();
         fs::write(
             dir.join("config/programs/zsh.toml"),
-            "enable = true\n\n[whitelist]\nfile = [\"$HOME/.zshrc\"]\n",
+            "export = true\n\n[whitelist]\nfile = [\"$HOME/.zshrc\"]\n",
         )
         .unwrap();
         fs::create_dir_all(dir.join("config/meta")).unwrap();
@@ -195,7 +198,7 @@ mod tests {
             .unwrap()
             .expect("should load");
         assert_eq!(list.config.package.blacklist, ["dconf"]);
-        assert_eq!(list.config.programs["zsh"].enable, Some(true));
+        assert_eq!(list.config.programs["zsh"].export, Some(true));
         assert_eq!(list.config.programs["zsh"].whitelist.file, ["$HOME/.zshrc"]);
         let tree = toml_fs::resolve_tree(&DirSource::new(&dir), "config.toml").unwrap();
         assert_eq!(tree["config"]["meta"]["repo_name"].as_str(), Some("myrepo"));

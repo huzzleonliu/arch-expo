@@ -1,6 +1,6 @@
 # 配置
 
-[返回 README](../README.md) · [简介](intro.md) · [安装](install.md) · [运行逻辑](runtime.md) · [作者](author.md)
+[返回 README](../README.md) · [English](en/config.md) · [简介](intro.md) · [安装](install.md) · [运行逻辑](runtime.md) · [作者](author.md)
 
 更细的拆文件约定见仓库 [`assets/README.md`](../assets/README.md)。
 
@@ -34,20 +34,25 @@ config/sync/pacman.toml                      → [config.sync.pacman]
 
 ### `[config.package]`
 
-`blacklist`：一批包默认不勾选、不备份，与 `enable = false` 同类。
+`blacklist`：一批包不勾选「转移配置」、不备份。优先于 `export = true`。
+
+`install_blacklist`：一批包不勾选「新机安装」。优先于 `install = true` 和转移配置锁定。
 
 ### `[config.programs.<包>]`
 
-- `enable = true`：强制勾选（可覆盖 default 里的包黑名单）
-- `enable = false`：不勾选；只有取消一个已在名单里的包时才会写成 false
-- 未写 `enable`：看包黑名单，否则按痕迹或上次导出仓库
+- `export = true`：强制勾选转移配置（可覆盖 default 里的包黑名单；不能覆盖用户 `[package.blacklist]`）
+- `export = false`：不转移配置；只有取消一个已在名单里的包时才会写成 false
+- 未写 `export`：看包黑名单，否则按痕迹或上次导出仓库
+- `install = true`：新机安装页勾选该包（不能覆盖 `[package.install_blacklist]`）
+- `install = false`：新机不装
+- 未写 `install`：非锁定包默认不勾选安装
 - `whitelist` / `blacklist`：完整路径，可用 `~`、`$HOME`、`$XDG_*` 和 `*` `?` `**`。白名单命中必纳入，黑名单命中必移出；既白又黑时白名单优先
 
-程序只改主文件 `config.toml` 里已有或需补上的 `enable`，不改拆开的 `config/programs/*.toml`。
+程序只改主文件 `config.toml` 里已有或需补上的 `export` / `install`，不改拆开的 `config/programs/*.toml`。
 
 ### `[config.meta]`
 
-首屏确认后写入 `config/meta/init.toml`：仓库名、维护者、URL、前缀、`pkgver`、输出目录、描述。
+首屏确认后写入 `config/meta/init.toml`：仓库名、维护者、URL、前缀、`pkgver`、输出目录、描述。每次启动会把 `pkgver` 预填成当天日期（向导可改）；不要把它理解成 arch-expo 工具版本。配置文件格式仍在改键名，目前不加 `schema` 字段。
 
 ### `[config.sync]`
 

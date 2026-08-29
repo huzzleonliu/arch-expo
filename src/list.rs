@@ -1,8 +1,8 @@
 //! 用户覆盖名单：`~/.config/arch-expo/config.toml` + `config/programs/`。
 //! 磁盘上 `config.toml` 的表体就是 `[config]`（写 `[programs.zsh]`、`[package]`）。
 //!
-//! 勾选：`enable = true` 强制勾；`enable = false` 或包黑名单不勾；否则按 ~/.config 痕迹。
-//! 写回只改 enable，不整文件重写，也不给未勾选的包加条目。
+//! 转移配置：用户 `[package.blacklist]` 最高；否则 `export = true/false`；再否则 default 包黑名单 / 痕迹。
+//! 新机安装：用户 `[package.install_blacklist]` 最高；否则锁定项 / `install`。写回只改对应键。
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -15,6 +15,7 @@ use toml_edit::{value, DocumentMut, Item, Table};
 use walkdir::WalkDir;
 
 use crate::privfs;
+use crate::{tr, tr_fmt};
 
 pub const EXAMPLE_TOML: &str = include_str!("../assets/config/config.toml");
 
@@ -29,7 +30,9 @@ pub struct PathLists {
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct ProgramList {
     #[serde(default)]
-    pub enable: Option<bool>,
+    pub export: Option<bool>,
+    #[serde(default)]
+    pub install: Option<bool>,
     #[serde(default)]
     pub whitelist: PathLists,
     #[serde(default)]
@@ -40,6 +43,8 @@ pub struct ProgramList {
 pub struct PackageSection {
     #[serde(default)]
     pub blacklist: Vec<String>,
+    #[serde(default)]
+    pub install_blacklist: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -79,7 +84,8 @@ pub struct UserList {
 
 impl UserList {
     pub fn parse(text: &str) -> Result<Self> {
-        let v: toml::Value = toml::from_str(text).context("解析用户 config.toml")?;
+        let v: toml::Value =
+            toml::from_str(text).context(tr!("解析用户 config.toml", "parse user config.toml"))?;
         let raw = file_list_from_value(v)?;
         Self::from_raw(raw)
     }
@@ -89,27 +95,40 @@ impl UserList {
         Ok(Self { raw, compiled })
     }
 
-    pub fn enable(&self, pkg: &str) -> Option<bool> {
-        if let Some(en) = self.raw.config.programs.get(pkg).and_then(|p| p.enable) {
-            return Some(en);
+    pub fn export(&self, pkg: &str) -> Option<bool> {
+        self.program_flag(pkg, |p| p.export)
+    }
+
+    pub fn install(&self, pkg: &str) -> Option<bool> {
+        self.program_flag(pkg, |p| p.install)
+    }
+
+    fn program_flag(&self, pkg: &str, get: fn(&ProgramList) -> Option<bool>) -> Option<bool> {
+        if let Some(v) = self.raw.config.programs.get(pkg).and_then(get) {
+            return Some(v);
         }
         let base = crate::rules::rules().pkg_base_name(pkg);
         if base != pkg {
-            if let Some(en) = self.raw.config.programs.get(base).and_then(|p| p.enable) {
-                return Some(en);
+            if let Some(v) = self.raw.config.programs.get(base).and_then(get) {
+                return Some(v);
             }
         }
         None
     }
 
     pub fn is_pkg_blacklisted(&self, pkg: &str) -> bool {
-        let names = [pkg, crate::rules::rules().pkg_base_name(pkg)];
-        self.raw
-            .config
-            .package
-            .blacklist
+        self.name_in_list(&self.raw.config.package.blacklist, pkg)
+    }
+
+    pub fn is_install_blacklisted(&self, pkg: &str) -> bool {
+        self.name_in_list(&self.raw.config.package.install_blacklist, pkg)
+    }
+
+    fn name_in_list(&self, names: &[String], pkg: &str) -> bool {
+        let base = crate::rules::rules().pkg_base_name(pkg);
+        names
             .iter()
-            .any(|b| names.iter().any(|n| b.eq_ignore_ascii_case(n)))
+            .any(|b| b.eq_ignore_ascii_case(pkg) || b.eq_ignore_ascii_case(base))
     }
 
     pub fn is_blacklisted(&self, path: &Path) -> bool {
@@ -203,7 +222,8 @@ fn compile_one(raw: &str, folder: bool) -> Result<CompiledPattern> {
     } else {
         expanded.clone()
     };
-    let regex = glob_to_regex(&for_re).with_context(|| format!("无效的路径通配：{raw}"))?;
+    let regex = glob_to_regex(&for_re)
+        .with_context(|| tr_fmt!("无效的路径通配：{raw}", "invalid path glob: {raw}"))?;
     Ok(CompiledPattern {
         raw: expanded,
         regex,
@@ -327,7 +347,7 @@ pub fn glob_to_regex(pattern: &str) -> Result<Regex> {
         i += 1;
     }
     out.push('$');
-    Regex::new(&out).context("编译路径通配")
+    Regex::new(&out).context(tr!("编译路径通配", "compile path glob"))
 }
 
 fn glob_literal_prefix(pattern: &str) -> PathBuf {
@@ -409,23 +429,56 @@ pub fn load() -> Result<Option<UserList>> {
     let path = user_list_path();
     match crate::cfg::load_user_file_list(&path)? {
         None => Ok(None),
-        Some(raw) => Ok(Some(
-            UserList::from_raw(raw).context("编译用户 config.toml / programs")?,
-        )),
+        Some(raw) => Ok(Some(UserList::from_raw(raw).context(tr!(
+            "编译用户 config.toml / programs",
+            "compile user config.toml / programs"
+        ))?)),
     }
 }
 
-/// 就地更新 `config.toml` 的 enable：勾选的写成 true；未勾选的不新建条目。
-/// 已有 `enable = true` 被取消勾选时改成 false。先前误写入的、且本来就不会预勾选的
-/// `enable = false` 空段会删掉，避免挡住痕迹判断。
-pub fn sync_package_enables(
+/// 就地更新 `config.toml` 的 `export`：勾选写成 true；未勾选不新建条目。
+/// 已有 `export = true` 被取消时改成 false。误写入的、且本来就不会预勾选的
+/// `export = false` 空段会删掉。
+pub fn sync_package_exports(
+    states: &[(&str, bool)],
+    would_precheck: impl Fn(&str) -> bool,
+) -> Result<()> {
+    sync_package_flags(FlagKind::Export, states, would_precheck)
+}
+
+/// 就地更新 `install`：勾选写成 true；取消已有 true 写成 false。不删空段。
+pub fn sync_package_installs(states: &[(&str, bool)]) -> Result<()> {
+    sync_package_flags(FlagKind::Install, states, |_| false)
+}
+
+#[derive(Clone, Copy)]
+enum FlagKind {
+    Export,
+    Install,
+}
+
+impl FlagKind {
+    fn key(self) -> &'static str {
+        match self {
+            Self::Export => "export",
+            Self::Install => "install",
+        }
+    }
+
+    fn clean_junk(self) -> bool {
+        matches!(self, Self::Export)
+    }
+}
+
+fn sync_package_flags(
+    kind: FlagKind,
     states: &[(&str, bool)],
     would_precheck: impl Fn(&str) -> bool,
 ) -> Result<()> {
     let path = user_list_path();
     let existed = path.is_file();
     let original = if existed {
-        fs::read_to_string(&path).with_context(|| format!("读取 {}", path.display()))?
+        fs::read_to_string(&path).with_context(|| tr_fmt!("读取 {}", "read {}", path.display()))?
     } else {
         String::new()
     };
@@ -434,7 +487,7 @@ pub fn sync_package_enables(
     } else {
         original.clone()
     };
-    let updated = patch_list_enables(&source, states, would_precheck)?;
+    let updated = patch_list_flags(&source, kind, states, would_precheck)?;
     if !existed && states.iter().all(|(_, on)| !*on) {
         return Ok(());
     }
@@ -442,20 +495,35 @@ pub fn sync_package_enables(
         return Ok(());
     }
     if let Some(dir) = path.parent() {
-        fs::create_dir_all(dir).with_context(|| format!("创建 {}", dir.display()))?;
+        fs::create_dir_all(dir).with_context(|| tr_fmt!("创建 {}", "create {}", dir.display()))?;
     }
-    fs::write(&path, updated).with_context(|| format!("写入 {}", path.display()))?;
+    fs::write(&path, updated).with_context(|| tr_fmt!("写入 {}", "write {}", path.display()))?;
     Ok(())
 }
 
-pub fn patch_list_enables(
+pub fn patch_list_exports(
     text: &str,
     states: &[(&str, bool)],
     would_precheck: impl Fn(&str) -> bool,
 ) -> Result<String> {
-    let mut doc: DocumentMut = text
-        .parse()
-        .context("解析 config.toml（就地更新 enable，保留注释）")?;
+    patch_list_flags(text, FlagKind::Export, states, would_precheck)
+}
+
+pub fn patch_list_installs(text: &str, states: &[(&str, bool)]) -> Result<String> {
+    patch_list_flags(text, FlagKind::Install, states, |_| false)
+}
+
+fn patch_list_flags(
+    text: &str,
+    kind: FlagKind,
+    states: &[(&str, bool)],
+    would_precheck: impl Fn(&str) -> bool,
+) -> Result<String> {
+    let mut doc: DocumentMut = text.parse().context(tr!(
+        "解析 config.toml（就地更新勾选，保留注释）",
+        "parse config.toml (in-place flag update, keep comments)"
+    ))?;
+    let key = kind.key();
 
     let mut add = Vec::new();
     let mut set_true = Vec::new();
@@ -464,7 +532,7 @@ pub fn patch_list_enables(
 
     for &(pkg, checked) in states {
         let table = program_table(&doc, pkg);
-        let existing = table.and_then(|t| t.get("enable")).and_then(Item::as_bool);
+        let existing = table.and_then(|t| flag_bool(t, key));
         if checked {
             if existing == Some(true) {
                 continue;
@@ -478,7 +546,10 @@ pub fn patch_list_enables(
             match existing {
                 Some(true) => set_false.push(pkg),
                 Some(false) => {
-                    if !would_precheck(pkg) && table.is_some_and(table_is_enable_only) {
+                    if kind.clean_junk()
+                        && !would_precheck(pkg)
+                        && table.is_some_and(|t| table_is_flag_only(t, key))
+                    {
                         remove.push(pkg);
                     }
                 }
@@ -489,20 +560,16 @@ pub fn patch_list_enables(
 
     for pkg in add {
         let table = ensure_program_table(&mut doc, pkg);
-        if table.get("enable").is_none() {
-            table.insert("enable", value(true));
-        } else {
-            set_enable_keep_decor(table, true);
-        }
+        set_flag_keep_decor(table, key, true);
     }
     for pkg in set_true {
         if let Some(table) = program_table_mut(&mut doc, pkg) {
-            set_enable_keep_decor(table, true);
+            set_flag_keep_decor(table, key, true);
         }
     }
     for pkg in set_false {
         if let Some(table) = program_table_mut(&mut doc, pkg) {
-            set_enable_keep_decor(table, false);
+            set_flag_keep_decor(table, key, false);
         }
     }
     if !remove.is_empty() {
@@ -533,29 +600,43 @@ fn ensure_program_table<'a>(doc: &'a mut DocumentMut, pkg: &str) -> &'a mut Tabl
         t.set_implicit(true);
         doc["programs"] = Item::Table(t);
     }
-    let programs = doc["programs"].as_table_mut().expect("programs 应为表");
+    let programs = doc["programs"]
+        .as_table_mut()
+        .expect(tr!("programs 应为表", "programs must be a table"));
     if programs.get(pkg).and_then(Item::as_table).is_none() {
         programs.insert(pkg, Item::Table(Table::new()));
     }
     programs
         .get_mut(pkg)
         .and_then(Item::as_table_mut)
-        .expect("program 应为表")
+        .expect(tr!("program 应为表", "program must be a table"))
 }
 
-fn table_is_enable_only(table: &Table) -> bool {
+fn flag_bool(table: &Table, key: &str) -> Option<bool> {
+    table.get(key).and_then(Item::as_bool)
+}
+
+fn table_is_flag_only(table: &Table, key: &str) -> bool {
     let mut n = 0;
-    for (key, _) in table.iter() {
-        if key != "enable" {
+    for (name, _) in table.iter() {
+        if name != key {
             return false;
         }
         n += 1;
     }
-    n == 1
+    n >= 1
 }
 
-fn set_enable_keep_decor(table: &mut Table, on: bool) {
-    if let Some(item) = table.get_mut("enable") {
+fn set_flag_keep_decor(table: &mut Table, key: &str, on: bool) {
+    if table.get(key).is_some() {
+        set_bool_keep_decor(table, key, on);
+        return;
+    }
+    table.insert(key, value(on));
+}
+
+fn set_bool_keep_decor(table: &mut Table, key: &str, on: bool) {
+    if let Some(item) = table.get_mut(key) {
         if let Some(v) = item.as_value_mut() {
             let prefix = v
                 .decor()
@@ -578,7 +659,7 @@ fn set_enable_keep_decor(table: &mut Table, on: bool) {
         *item = value(on);
         return;
     }
-    table.insert("enable", value(on));
+    table.insert(key, value(on));
 }
 
 #[cfg(test)]
@@ -592,23 +673,37 @@ mod tests {
     }
 
     #[test]
-    fn enable_and_package_blacklist() {
+    fn export_and_package_blacklist() {
         let text = r#"
 [package]
 blacklist = ["dconf"]
 
 [programs.zsh]
-enable = true
+export = true
 
 [programs.go]
-enable = false
+export = false
 "#;
         let list = UserList::parse(text).unwrap();
-        assert_eq!(list.enable("zsh"), Some(true));
-        assert_eq!(list.enable("go"), Some(false));
-        assert_eq!(list.enable("neovim"), None);
+        assert_eq!(list.export("zsh"), Some(true));
+        assert_eq!(list.export("go"), Some(false));
+        assert_eq!(list.export("neovim"), None);
         assert!(list.is_pkg_blacklisted("dconf"));
         assert!(!list.is_pkg_blacklisted("zsh"));
+    }
+
+    #[test]
+    fn install_blacklist_matches_base_name() {
+        let list = UserList::parse(
+            r#"
+[package]
+install_blacklist = ["jack2"]
+"#,
+        )
+        .unwrap();
+        assert!(list.is_install_blacklisted("jack2"));
+        assert!(!list.is_install_blacklisted("zsh"));
+        assert!(!list.is_pkg_blacklisted("jack2"));
     }
 
     #[test]
@@ -622,12 +717,12 @@ blacklist = [\"dconf\"] # inline
 
 [programs.zsh]
 # keep zsh comment
-enable = true
+export = true
 
 [programs.zsh.whitelist]
 file = [\"$HOME/.zshrc\"]
 ";
-        let out = patch_list_enables(
+        let out = patch_list_exports(
             src,
             &[
                 ("zsh", true),
@@ -647,45 +742,57 @@ file = [\"$HOME/.zshrc\"]
         assert!(!out.contains("[programs.gcc]"));
         assert!(!out.contains("[programs.go]"));
         let parsed = UserList::parse(&out).unwrap();
-        assert_eq!(parsed.enable("zsh"), Some(true));
-        assert_eq!(parsed.enable("neovim"), Some(true));
-        assert_eq!(parsed.enable("gcc"), None);
-        assert_eq!(parsed.enable("go"), None);
+        assert_eq!(parsed.export("zsh"), Some(true));
+        assert_eq!(parsed.export("neovim"), Some(true));
+        assert_eq!(parsed.export("gcc"), None);
+        assert_eq!(parsed.export("go"), None);
     }
 
     #[test]
     fn patch_uncheck_sets_false_and_cleans_junk() {
         let src = r#"
 [programs.zsh]
-enable = true
+export = true
 
 [programs.gcc]
-enable = false
+export = false
 
 [programs.neovim]
-enable = false
+export = false
 "#;
-        let out = patch_list_enables(
+        let out = patch_list_exports(
             src,
             &[("zsh", false), ("gcc", false), ("neovim", false)],
             |p| p == "zsh" || p == "neovim",
         )
         .unwrap();
         let parsed = UserList::parse(&out).unwrap();
-        assert_eq!(parsed.enable("zsh"), Some(false));
-        assert_eq!(parsed.enable("gcc"), None);
-        assert_eq!(parsed.enable("neovim"), Some(false));
+        assert_eq!(parsed.export("zsh"), Some(false));
+        assert_eq!(parsed.export("gcc"), None);
+        assert_eq!(parsed.export("neovim"), Some(false));
         assert!(out.contains("[programs.zsh]"));
         assert!(!out.contains("[programs.gcc]"));
     }
 
     #[test]
-    fn patch_enable_false_to_true_keeps_inline_comment() {
-        let src = "[programs.neovim]\nenable = false # keep me\n";
-        let out = patch_list_enables(src, &[("neovim", true)], |_| true).unwrap();
+    fn patch_export_false_to_true_keeps_inline_comment() {
+        let src = "[programs.neovim]\nexport = false # keep me\n";
+        let out = patch_list_exports(src, &[("neovim", true)], |_| true).unwrap();
         assert!(out.contains("# keep me"));
-        assert!(out.contains("enable = true"));
-        assert!(!out.contains("enable = false"));
+        assert!(out.contains("export = true"));
+        assert!(!out.contains("export = false"));
+    }
+
+    #[test]
+    fn patch_install_flags() {
+        let src = "[programs.zsh]\nexport = true\n";
+        let out =
+            patch_list_installs(src, &[("zsh", true), ("vim", true), ("gcc", false)]).unwrap();
+        let parsed = UserList::parse(&out).unwrap();
+        assert_eq!(parsed.install("zsh"), Some(true));
+        assert_eq!(parsed.install("vim"), Some(true));
+        assert_eq!(parsed.install("gcc"), None);
+        assert_eq!(parsed.export("zsh"), Some(true));
     }
 
     #[test]

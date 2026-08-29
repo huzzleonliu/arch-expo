@@ -95,8 +95,8 @@ shared_config_prefixes = [
 ]
 
 # 默认不勾选这些包：迁到新机器容易把会话/账号/系统服务或发行版栈弄乱。
-# 它们的配置仍可被依赖扫描带走，但不会成为元包硬依赖（除非 enable=true）。
-# config.toml 里 [programs.<包>.enable]=true 可强制勾选。
+# 它们的配置仍可被依赖扫描带走，但不会成为元包硬依赖（除非 export=true 且不在用户 [package.blacklist] 里）。
+# config.toml 里 [programs.<包>.export]=true 可覆盖 default 包黑名单，不能覆盖用户 [package.blacklist]。
 [global.packages]
 blacklist = [
     "dconf",

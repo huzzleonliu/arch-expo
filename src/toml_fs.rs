@@ -15,6 +15,8 @@ use anyhow::{bail, Context, Result};
 use serde::de::DeserializeOwned;
 use toml::Value;
 
+use crate::{tr, tr_fmt};
+
 pub trait TomlSource {
     fn read(&self, virt: &str) -> Option<String>;
     fn list(&self) -> Vec<String>;
@@ -86,7 +88,7 @@ fn collect_tomls(dir: &Path, rel: &str, out: &mut Vec<String>) {
 }
 
 fn parse_value(text: &str) -> Result<Value> {
-    toml::from_str(text).context("解析 TOML")
+    toml::from_str(text).context(tr!("解析 TOML", "parse TOML"))
 }
 
 /// 加载根文件并挂上旁边的模块目录。
@@ -95,11 +97,11 @@ fn parse_value(text: &str) -> Result<Value> {
 /// - `config.toml`：整文件并入 `[config]`；`config/{package,meta,sync,programs}/` → `[config.*]`
 pub fn resolve_tree(src: &dyn TomlSource, main: &str) -> Result<Value> {
     let mut doc = match src.read(main) {
-        Some(text) => parse_value(&text).with_context(|| format!("解析 {main}"))?,
+        Some(text) => parse_value(&text).with_context(|| tr_fmt!("解析 {main}", "parse {main}"))?,
         None => Value::Table(toml::map::Map::new()),
     };
     if !doc.is_table() {
-        bail!("{main} 必须是表");
+        bail!("{}", tr_fmt!("{main} 必须是表", "{main} must be a table"));
     }
     if virt_stem(main) == "config" {
         doc = wrap_as_config(doc);
@@ -131,7 +133,7 @@ fn attach_module(src: &dyn TomlSource, doc: &mut Value, stem: &str, prefix: &[&s
     let file = format!("{stem}.toml");
     if !skip_virt(&file) {
         if let Some(text) = src.read(&file) {
-            let raw = parse_value(&text).with_context(|| format!("解析 {file}"))?;
+            let raw = parse_value(&text).with_context(|| tr_fmt!("解析 {file}", "parse {file}"))?;
             let keys: Vec<String> = prefix.iter().map(|s| (*s).to_string()).collect();
             let frag = unwrap_fragment(raw, &keys);
             insert_merge(doc, &keys, frag);
@@ -158,8 +160,10 @@ fn attach_dir(src: &dyn TomlSource, doc: &mut Value, dir: &str, prefix: &[&str])
         if keys.is_empty() {
             continue;
         }
-        let text = src.read(&path).with_context(|| format!("读取 {path}"))?;
-        let raw = parse_value(&text).with_context(|| format!("解析 {path}"))?;
+        let text = src
+            .read(&path)
+            .with_context(|| tr_fmt!("读取 {path}", "read {path}"))?;
+        let raw = parse_value(&text).with_context(|| tr_fmt!("解析 {path}", "parse {path}"))?;
         let frag = unwrap_fragment(raw, &keys);
         insert_merge(doc, &keys, frag);
     }
@@ -315,7 +319,9 @@ pub fn source_has_tree(src: &dyn TomlSource, main: &str) -> bool {
 }
 
 pub fn deserialize<T: DeserializeOwned>(value: Value) -> Result<T> {
-    value.try_into().context("把 TOML 树转成结构体")
+    value
+        .try_into()
+        .context(tr!("把 TOML 树转成结构体", "convert TOML tree to struct"))
 }
 
 #[cfg(test)]
@@ -407,7 +413,7 @@ mod tests {
     fn init_toml_is_directory_module() {
         let s = src(&[
             ("config.toml", ""),
-            ("config/programs/zsh/init.toml", "enable = true\n"),
+            ("config/programs/zsh/init.toml", "export = true\n"),
             (
                 "config/programs/zsh/whitelist.toml",
                 "[whitelist]\nfile = [\"$HOME/.zshrc\"]\n",
@@ -415,7 +421,7 @@ mod tests {
         ]);
         let doc = resolve_tree(&s, "config.toml").unwrap();
         assert_eq!(
-            doc["config"]["programs"]["zsh"]["enable"].as_bool(),
+            doc["config"]["programs"]["zsh"]["export"].as_bool(),
             Some(true)
         );
         assert_eq!(
@@ -428,7 +434,7 @@ mod tests {
     fn config_toml_wraps_as_config_root() {
         let s = src(&[
             ("config.toml", "[package]\nblacklist = [\"dconf\"]\n"),
-            ("config/programs/zsh.toml", "enable = true\n"),
+            ("config/programs/zsh.toml", "export = true\n"),
         ]);
         let doc = resolve_tree(&s, "config.toml").unwrap();
         assert_eq!(
@@ -436,7 +442,7 @@ mod tests {
             Some("dconf")
         );
         assert_eq!(
-            doc["config"]["programs"]["zsh"]["enable"].as_bool(),
+            doc["config"]["programs"]["zsh"]["export"].as_bool(),
             Some(true)
         );
         assert!(doc.get("package").is_none());

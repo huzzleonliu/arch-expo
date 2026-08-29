@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::cfg;
 use crate::privfs;
+use crate::{tr, tr_fmt};
 
 const SYNC_HEADER: &str = "\
 # arch-expo [config.sync]（rsync 用户 / 主机 / 远端目录）
@@ -29,6 +30,22 @@ user="$3"
 mkdir -p -- "$path"
 owner="$(stat -c '%U' "$root" 2>/dev/null || stat -f '%Su' "$root")"
 if [[ "$owner" != "$user" ]]; then
+  echo "Remote ${root} is owned by ${owner}, not ${user}." >&2
+  echo "kubelet DirectoryOrCreate often creates hostPath as root. On the node, run:" >&2
+  echo "  sudo chown -R ${user}:${user} '${root}'" >&2
+  echo "  sudo chmod u+rwx,go+rX '${root}'" >&2
+  exit 1
+fi
+"#;
+
+const REMOTE_SETUP_ZH: &str = r#"
+set -euo pipefail
+path="$1"
+root="$2"
+user="$3"
+mkdir -p -- "$path"
+owner="$(stat -c '%U' "$root" 2>/dev/null || stat -f '%Su' "$root")"
+if [[ "$owner" != "$user" ]]; then
   echo "远端 ${root} 属主是 ${owner}，不是 ${user}。" >&2
   echo "kubelet 用 DirectoryOrCreate 建 hostPath 时会建成 root。请在节点上执行：" >&2
   echo "  sudo chown -R ${user}:${user} '${root}'" >&2
@@ -36,6 +53,10 @@ if [[ "$owner" != "$user" ]]; then
   exit 1
 fi
 "#;
+
+fn remote_setup_script() -> &'static str {
+    tr!(REMOTE_SETUP_ZH, REMOTE_SETUP)
+}
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct PacmanRemote {
@@ -91,27 +112,42 @@ impl Default for SyncConfig {
 impl SyncConfig {
     pub fn validate(&self) -> Result<()> {
         if self.user.trim().is_empty() {
-            bail!("rsync 用户不能为空");
+            bail!(tr!("rsync 用户不能为空", "rsync user must not be empty"));
         }
         if self.host.trim().is_empty() {
-            bail!("rsync 主机不能为空");
+            bail!(tr!("rsync 主机不能为空", "rsync host must not be empty"));
         }
         if self.path.trim().is_empty() {
-            bail!("远端目录不能为空");
+            bail!(tr!(
+                "远端目录不能为空",
+                "remote directory must not be empty"
+            ));
         }
         if !self.path.starts_with('/') {
-            bail!("远端目录必须是绝对路径");
+            bail!(tr!(
+                "远端目录必须是绝对路径",
+                "remote directory must be an absolute path"
+            ));
         }
         let scheme = self.pacman.scheme.trim();
         if scheme != "http" && scheme != "https" {
-            bail!("pacman 协议只能是 http 或 https");
+            bail!(tr!(
+                "pacman 协议只能是 http 或 https",
+                "pacman scheme must be http or https"
+            ));
         }
         if self.pacman.host.trim().is_empty() {
-            bail!("pacman 主机名不能为空");
+            bail!(tr!(
+                "pacman 主机名不能为空",
+                "pacman hostname must not be empty"
+            ));
         }
         let prefix = self.pacman.path_prefix.trim();
         if prefix.is_empty() || !prefix.starts_with('/') {
-            bail!("pacman 路径前缀必须以 / 开头");
+            bail!(tr!(
+                "pacman 路径前缀必须以 / 开头",
+                "pacman path prefix must start with /"
+            ));
         }
         Ok(())
     }
@@ -140,12 +176,21 @@ impl SyncConfig {
 
     pub fn to_fields(&self) -> Vec<(&'static str, String)> {
         vec![
-            ("rsync 用户", self.user.clone()),
-            ("rsync 主机", self.host.clone()),
-            ("远端目录", self.path.clone()),
-            ("pacman 协议 (http/https)", self.pacman.scheme.clone()),
-            ("pacman 主机名", self.pacman.host.clone()),
-            ("pacman 路径前缀", self.pacman.path_prefix.clone()),
+            (tr!("rsync 用户", "rsync user"), self.user.clone()),
+            (tr!("rsync 主机", "rsync host"), self.host.clone()),
+            (tr!("远端目录", "remote directory"), self.path.clone()),
+            (
+                tr!("pacman 协议 (http/https)", "pacman scheme (http/https)"),
+                self.pacman.scheme.clone(),
+            ),
+            (
+                tr!("pacman 主机名", "pacman hostname"),
+                self.pacman.host.clone(),
+            ),
+            (
+                tr!("pacman 路径前缀", "pacman path prefix"),
+                self.pacman.path_prefix.clone(),
+            ),
         ]
     }
 
@@ -183,7 +228,7 @@ pub fn load() -> Result<SyncConfig> {
 
 pub fn save(cfg: &SyncConfig) -> Result<()> {
     let dir = sync_dir();
-    fs::create_dir_all(&dir).with_context(|| format!("创建 {}", dir.display()))?;
+    fs::create_dir_all(&dir).with_context(|| tr_fmt!("创建 {}", "create {}", dir.display()))?;
     #[derive(Serialize)]
     struct SyncInit<'a> {
         user: &'a str,
@@ -197,16 +242,20 @@ pub fn save(cfg: &SyncConfig) -> Result<()> {
     };
     let init_body = format!(
         "{SYNC_HEADER}\n{}",
-        toml::to_string_pretty(&init).context("序列化 [config.sync]")?
+        toml::to_string_pretty(&init)
+            .context(tr!("序列化 [config.sync]", "serialize [config.sync]"))?
     );
     fs::write(dir.join("init.toml"), init_body)
-        .with_context(|| format!("写入 {}", dir.join("init.toml").display()))?;
+        .with_context(|| tr_fmt!("写入 {}", "write {}", dir.join("init.toml").display()))?;
     let pacman_body = format!(
         "{PACMAN_HEADER}\n{}",
-        toml::to_string_pretty(&cfg.pacman).context("序列化 [config.sync.pacman]")?
+        toml::to_string_pretty(&cfg.pacman).context(tr!(
+            "序列化 [config.sync.pacman]",
+            "serialize [config.sync.pacman]"
+        ))?
     );
     fs::write(dir.join("pacman.toml"), pacman_body)
-        .with_context(|| format!("写入 {}", dir.join("pacman.toml").display()))?;
+        .with_context(|| tr_fmt!("写入 {}", "write {}", dir.join("pacman.toml").display()))?;
     Ok(())
 }
 
@@ -214,19 +263,21 @@ fn load_from(path: &Path) -> Result<SyncConfig> {
     if !path.is_file() {
         return Ok(SyncConfig::default());
     }
-    let text = fs::read_to_string(path).with_context(|| format!("读取 {}", path.display()))?;
-    toml::from_str(&text).with_context(|| format!("解析 {}", path.display()))
+    let text =
+        fs::read_to_string(path).with_context(|| tr_fmt!("读取 {}", "read {}", path.display()))?;
+    toml::from_str(&text).with_context(|| tr_fmt!("解析 {}", "parse {}", path.display()))
 }
 
 fn save_to(path: &Path, cfg: &SyncConfig) -> Result<()> {
     if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).with_context(|| format!("创建 {}", parent.display()))?;
+        fs::create_dir_all(parent)
+            .with_context(|| tr_fmt!("创建 {}", "create {}", parent.display()))?;
     }
     let body = format!(
         "{SYNC_HEADER}\n{}",
-        toml::to_string_pretty(cfg).context("序列化 sync.toml")?
+        toml::to_string_pretty(cfg).context(tr!("序列化 sync.toml", "serialize sync.toml"))?
     );
-    fs::write(path, body).with_context(|| format!("写入 {}", path.display()))?;
+    fs::write(path, body).with_context(|| tr_fmt!("写入 {}", "write {}", path.display()))?;
     Ok(())
 }
 
@@ -241,10 +292,11 @@ pub fn resolve_pkg_dir(src: &Path) -> Result<PathBuf> {
     if src.file_name().is_some_and(|n| n == "x86_64") && src.is_dir() {
         return Ok(src.to_path_buf());
     }
-    bail!(
+    bail!(tr_fmt!(
         "在 {} 下找不到 repo/x86_64。请先构建仓库，或传入导出根目录。",
+        "repo/x86_64 not found under {}. Build the repo first, or pass the export root.",
         src.display()
-    )
+    ))
 }
 
 pub fn has_packages(dir: &Path) -> bool {
@@ -272,13 +324,14 @@ pub fn publish(cfg: &SyncConfig, export_root: &Path) -> Result<()> {
     cfg.validate()?;
     let out_dir = resolve_pkg_dir(export_root)?;
     if !has_packages(&out_dir) {
-        bail!(
+        bail!(tr_fmt!(
             "没有找到 {}/*.pkg.tar.* ，请先在确认页勾选立刻 makepkg，或到导出目录执行 scripts/build-repo.sh",
+            "no {}/*.pkg.tar.* found; enable makepkg on the confirm page, or run scripts/build-repo.sh in the export dir",
             out_dir.display()
-        );
+        ));
     }
-    which::which("ssh").context("未找到 ssh")?;
-    which::which("rsync").context("未找到 rsync")?;
+    which::which("ssh").context(tr!("未找到 ssh", "ssh not found"))?;
+    which::which("rsync").context(tr!("未找到 rsync", "rsync not found"))?;
 
     let path = cfg.path.trim().trim_end_matches('/');
     let publish_root = Path::new(path)
@@ -287,9 +340,20 @@ pub fn publish(cfg: &SyncConfig, export_root: &Path) -> Result<()> {
         .unwrap_or_else(|| path.to_string());
     let target = format!("{}@{}", cfg.user.trim(), cfg.host.trim());
 
-    println!("==> 源: {}", out_dir.display());
-    println!("==> 目标: {}", cfg.dest());
-    println!("==> 确保远端目录存在且属主是 {}：{}", cfg.user.trim(), path);
+    println!(
+        "{}",
+        tr_fmt!("==> 源: {}", "==> source: {}", out_dir.display())
+    );
+    println!("{}", tr_fmt!("==> 目标: {}", "==> dest: {}", cfg.dest()));
+    println!(
+        "{}",
+        tr_fmt!(
+            "==> 确保远端目录存在且属主是 {}：{}",
+            "==> ensure the remote directory exists and is owned by {}: {}",
+            cfg.user.trim(),
+            path
+        )
+    );
 
     let mut ssh = Command::new("ssh")
         .arg(&target)
@@ -298,16 +362,20 @@ pub fn publish(cfg: &SyncConfig, export_root: &Path) -> Result<()> {
         .stdout(Stdio::inherit())
         .stderr(Stdio::inherit())
         .spawn()
-        .context("启动 ssh")?;
+        .context(tr!("启动 ssh", "start ssh"))?;
     {
         let mut stdin = ssh.stdin.take().context("ssh stdin")?;
         stdin
-            .write_all(REMOTE_SETUP.trim_start().as_bytes())
-            .context("写入远端脚本")?;
+            .write_all(remote_setup_script().trim_start().as_bytes())
+            .context(tr!("写入远端脚本", "write remote script"))?;
     }
-    let ssh_status = ssh.wait().context("等待 ssh")?;
+    let ssh_status = ssh.wait().context(tr!("等待 ssh", "wait for ssh"))?;
     if !ssh_status.success() {
-        bail!("ssh 准备远端目录失败，退出码 {:?}", ssh_status.code());
+        bail!(tr_fmt!(
+            "ssh 准备远端目录失败，退出码 {:?}",
+            "ssh failed to prepare the remote directory, exit {:?}",
+            ssh_status.code()
+        ));
     }
 
     let src = format!("{}/", out_dir.display());
@@ -328,9 +396,13 @@ pub fn publish(cfg: &SyncConfig, export_root: &Path) -> Result<()> {
         .stdout(Stdio::inherit())
         .stderr(Stdio::inherit())
         .status()
-        .context("启动 rsync")?;
+        .context(tr!("启动 rsync", "start rsync"))?;
     if !status.success() {
-        bail!("rsync 失败，退出码 {:?}", status.code());
+        bail!(tr_fmt!(
+            "rsync 失败，退出码 {:?}",
+            "rsync failed, exit {:?}",
+            status.code()
+        ));
     }
     Ok(())
 }

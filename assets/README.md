@@ -1,5 +1,7 @@
 # 配置目录（仓库 `assets/`）
 
+[English docs](../README.en.md) · [配置说明](../documents/config.md) · [Config (EN)](../documents/en/config.md)
+
 扫描规则和用户配置都按 **Lua 式点路径** 拆文件，方便给单个程序提交 PR。
 
 TOML 没有原生 include。查找规则是程序自己的：
@@ -38,7 +40,7 @@ TOML 没有原生 include。查找规则是程序自己的：
 - 规则覆盖（可选）：用户自行放置的 `~/.config/arch-expo/default.toml` + `default/programs/`（程序不会创建这些文件）
 - 用户配置：`~/.config/arch-expo/config.toml` + `config/{package,meta,sync,programs}/`
 
-程序启动时会写出 `config.toml`（若不存在）以及 `config/` 下各 `_example.toml`。`enable` 只改用户主 `config.toml`，不改拆开的程序文件。首屏确认后写 `config/meta/init.toml`；发布成功后写 `config/sync/init.toml` 与 `config/sync/pacman.toml`。
+程序启动时会写出 `config.toml`（若不存在）以及 `config/` 下各 `_example.toml`。`export` / `install` 只改用户主 `config.toml`，不改拆开的程序文件。首屏确认后写 `config/meta/init.toml`；发布成功后写 `config/sync/init.toml` 与 `config/sync/pacman.toml`。
 
 ## 给某个包加规则
 

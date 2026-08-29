@@ -1,6 +1,6 @@
 # 安装
 
-[返回 README](../README.md) · [简介](intro.md) · [运行逻辑](runtime.md) · [配置](config.md) · [作者](author.md)
+[返回 README](../README.md) · [English](en/install.md) · [简介](intro.md) · [运行逻辑](runtime.md) · [配置](config.md) · [作者](author.md)
 
 ## 运行时依赖
 
@@ -19,6 +19,8 @@
 cd arch-expo
 cargo run --release
 ```
+
+英文界面：`arch-expo --english`，或源码运行 `cargo run --release -- --english`。`--help` 也可与 `--english` 一起用。
 
 `cargo test` 可跑内置测试。扫描规则和用户配置模板在 `assets/`，不经过安装也会由程序内嵌加载。
 

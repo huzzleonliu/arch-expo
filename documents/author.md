@@ -1,6 +1,6 @@
 # 作者
 
-[返回 README](../README.md) · [简介](intro.md) · [安装](install.md) · [运行逻辑](runtime.md) · [配置](config.md)
+[返回 README](../README.md) · [English](en/author.md) · [简介](intro.md) · [安装](install.md) · [运行逻辑](runtime.md) · [配置](config.md)
 
 ## 维护者
 

@@ -1,4 +1,4 @@
-//! TUI 状态机：向导 → 勾选包 → 扫描差异 → 审查文件 → 写出仓库 → 可选发布。
+//! TUI 状态机：向导 → 勾选转移配置 → 勾选新机安装 → 扫描差异 → 审查文件 → 写出仓库 → 可选发布。
 
 use std::collections::HashSet;
 use std::io::{self, stdout, Write};
@@ -18,11 +18,13 @@ use crate::meta::Metadata;
 use crate::pack::{write_repo, PackResult};
 use crate::pm::{Package, PackageManager};
 use crate::sync::SyncConfig;
+use crate::{tr, tr_fmt};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Screen {
     Wizard,
     Packages,
+    Install,
     Scanning,
     Diffs,
     Confirm,
@@ -41,7 +43,9 @@ pub enum FilterMode {
 
 pub struct PkgRow {
     pub pkg: Package,
-    pub checked: bool,
+    pub export: bool,
+    pub install: bool,
+    pub install_locked: bool,
 }
 
 pub struct App {
@@ -70,21 +74,37 @@ pub struct App {
 impl App {
     pub fn new() -> Result<Self> {
         let examples = crate::cfg::ensure_user_examples();
-        let (meta, meta_note) = match crate::meta::load_or_create() {
+        let (mut meta, meta_note) = match crate::meta::load_or_create() {
             Ok(m) => (m, None),
             Err(e) => (
                 Metadata::default(),
-                Some(format!("读取 [config.meta] 失败，使用默认值：{e}")),
+                Some(format!(
+                    "{}{e}",
+                    tr!(
+                        "读取 [config.meta] 失败，使用默认值：",
+                        "Failed to read [config.meta], using defaults: "
+                    )
+                )),
             ),
         };
+        // 每次启动用当天日期：换日即新一代。init.toml 里昨天的 pkgver 不沿用。向导仍可改。
+        meta.pkgver = crate::meta::today_pkgver();
         let wizard_fields = meta.to_wizard_fields();
         let status = match (examples, meta_note) {
-            (Err(e), Some(m)) => format!("填写元数据。写出配置示例失败：{e}；{m}"),
-            (Err(e), None) => format!("填写元数据。写出配置示例失败：{e}"),
-            (Ok(()), Some(m)) => format!("填写元数据。{m}"),
-            (Ok(()), None) => {
-                "填写元数据，Enter 下一项，Ctrl+S 进入下一步。已从 [config.meta] 预填。".into()
-            }
+            (Err(e), Some(m)) => tr_fmt!(
+                "填写元数据。写出配置示例失败：{e}；{m}",
+                "Fill in metadata. Failed to write config examples: {e}; {m}"
+            ),
+            (Err(e), None) => tr_fmt!(
+                "填写元数据。写出配置示例失败：{e}",
+                "Fill in metadata. Failed to write config examples: {e}"
+            ),
+            (Ok(()), Some(m)) => tr_fmt!("填写元数据。{m}", "Fill in metadata. {m}"),
+            (Ok(()), None) => tr!(
+                "填写元数据，Enter 下一项，Ctrl+S 进入下一步。已从 [config.meta] 预填。",
+                "Fill in metadata. Enter next field, Ctrl+S to continue. Prefills from [config.meta]."
+            )
+            .into(),
         };
         Ok(Self {
             should_quit: false,
@@ -168,6 +188,7 @@ impl App {
         match self.screen {
             Screen::Wizard => self.handle_wizard(key)?,
             Screen::Packages => self.handle_packages(key)?,
+            Screen::Install => self.handle_install(key)?,
             Screen::Scanning | Screen::Exporting | Screen::Publishing => {}
             Screen::Diffs => self.handle_diffs(key)?,
             Screen::Confirm => self.handle_confirm(key)?,
@@ -218,17 +239,21 @@ impl App {
     fn commit_wizard(&mut self) -> Result<()> {
         self.sync_meta_from_wizard();
         if let Err(e) = self.meta.validate() {
-            self.status = format!("元数据无效：{e}");
+            self.status = tr_fmt!("元数据无效：{e}", "Invalid metadata: {e}");
             return Ok(());
         }
         if let Err(e) = crate::meta::save(&self.meta) {
-            self.status = format!("元数据有效，但写入 config/meta/init.toml 失败：{e}");
+            self.status = tr_fmt!(
+                "元数据有效，但写入 config/meta/init.toml 失败：{e}",
+                "Metadata is valid, but writing config/meta/init.toml failed: {e}"
+            );
             return Ok(());
         }
         match PackageManager::detect() {
             Ok(pm) => {
-                self.status = format!(
+                self.status = tr_fmt!(
                     "包管理器：查询用 pacman，助手 {} ({})",
+                    "Package manager: query via pacman, helper {} ({})",
                     pm.helper.as_str(),
                     pm.helper_path.display()
                 );
@@ -247,35 +272,50 @@ impl App {
                         self.packages = list
                             .into_iter()
                             .map(|pkg| {
-                                let checked = crate::diff::package_should_check(
+                                let export = crate::diff::package_should_check(
                                     &pkg.name,
                                     &xdg,
                                     &dots,
                                     user_list.as_ref(),
                                     prev_ref,
                                 );
-                                PkgRow { pkg, checked }
+                                PkgRow {
+                                    pkg,
+                                    export,
+                                    install: false,
+                                    install_locked: false,
+                                }
                             })
                             .collect();
                         self.packages.sort_by(|a, b| a.pkg.name.cmp(&b.pkg.name));
                         self.pm = Some(pm);
                         self.screen = Screen::Packages;
-                        if let Err(e) = self.sync_list_enables() {
-                            self.status = format!("已装包已列出，但写入 config.toml 失败：{e}");
+                        if let Err(e) = self.sync_list_exports() {
+                            self.status = tr_fmt!(
+                                "已装包已列出，但写入 config.toml 失败：{e}",
+                                "Installed packages listed, but writing config.toml failed: {e}"
+                            );
                         } else {
-                            let n = self.checked_count();
+                            let n = self.export_count();
                             self.status = if from_repo {
-                                format!(
-                                    "已按上次导出仓库勾选 {n} 个包（已写入 [config.meta] 与 config.toml）。c 改按配置痕迹，e 改勾显式安装。"
+                                tr_fmt!(
+                                    "已按上次导出仓库勾选 {n} 个包（已写入 [config.meta] 与 config.toml）。c 改按配置痕迹。",
+                                    "Checked {n} packages from the last export (wrote [config.meta] and config.toml). c = by config traces."
                                 )
                             } else {
-                                format!(
-                                    "已按配置痕迹与 config.toml 勾选 {n} 个包（已写入 [config.meta] 与 config.toml）。c 再按配置勾选，e 改勾显式安装。"
+                                tr_fmt!(
+                                    "已按配置痕迹与 config.toml 勾选 {n} 个包（已写入 [config.meta] 与 config.toml）。c 再按配置勾选。",
+                                    "Checked {n} packages from config traces and config.toml (wrote [config.meta] and config.toml). c = by config again."
                                 )
                             };
                         }
                     }
-                    Err(e) => self.status = format!("读取已装包失败：{e}"),
+                    Err(e) => {
+                        self.status = tr_fmt!(
+                            "读取已装包失败：{e}",
+                            "Failed to list installed packages: {e}"
+                        )
+                    }
                 }
             }
             Err(e) => self.status = format!("{e}"),
@@ -328,22 +368,35 @@ impl App {
             }
             KeyCode::Char(' ') => {
                 if let Some(i) = self.filtered_indices().get(self.pkg_cursor).copied() {
-                    self.packages[i].checked = !self.packages[i].checked;
+                    let name = &self.packages[i].pkg.name;
+                    if crate::list::load()
+                        .ok()
+                        .flatten()
+                        .is_some_and(|l| l.is_pkg_blacklisted(name))
+                    {
+                        self.status = tr!(
+                            "该包在 [package.blacklist] 中，不能勾选转移配置。",
+                            "This package is on [package.blacklist] and cannot be checked for config export."
+                        )
+                        .into();
+                    } else {
+                        self.packages[i].export = !self.packages[i].export;
+                    }
                 }
             }
             KeyCode::Char('a') => {
-                let n = self.set_filtered_checked(true);
-                self.status = format!("已全选当前列表（{n} 个）。");
+                let n = self.set_filtered_export(true);
+                self.status = tr_fmt!(
+                    "已全选当前列表（{n} 个）。",
+                    "Selected all in the current list ({n})."
+                );
             }
             KeyCode::Char('n') => {
-                let n = self.set_filtered_checked(false);
-                self.status = format!("已全不选当前列表（取消 {n} 个）。");
-            }
-            KeyCode::Char('e') => {
-                for row in &mut self.packages {
-                    row.checked = row.pkg.explicit;
-                }
-                self.status = "已勾选全部显式安装的包。".into();
+                let n = self.set_filtered_export(false);
+                self.status = tr_fmt!(
+                    "已全不选当前列表（取消 {n} 个）。",
+                    "Cleared all in the current list ({n} unchecked)."
+                );
             }
             KeyCode::Char('c') => {
                 self.apply_config_precheck();
@@ -360,14 +413,172 @@ impl App {
                 }
             }
             KeyCode::Enter => {
-                if self.checked_pkgs().is_empty() {
-                    self.status = "请至少勾选一个包。".into();
-                } else if let Err(e) = self.sync_list_enables() {
-                    self.status = format!("同步 config.toml 失败：{e}");
+                if self.export_pkgs().is_empty() {
+                    self.status = tr!(
+                        "请至少勾选一个要转移配置的包。",
+                        "Select at least one package to export configs."
+                    )
+                    .into();
+                } else if let Err(e) = self.sync_list_exports() {
+                    self.status = tr_fmt!(
+                        "同步 config.toml 失败：{e}",
+                        "Failed to sync config.toml: {e}"
+                    );
+                } else {
+                    self.enter_install();
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn enter_install(&mut self) {
+        let exported = self.export_pkgs();
+        let installed: Vec<Package> = self.packages.iter().map(|r| r.pkg.clone()).collect();
+        let locked = crate::pm::hard_dep_closure(&exported, &installed);
+        let user_list = crate::list::load().ok().flatten();
+        let mut locked_n = 0usize;
+        for row in &mut self.packages {
+            let (on, lock) = crate::diff::package_install_state(
+                &row.pkg.name,
+                locked.contains(&row.pkg.name),
+                user_list.as_ref(),
+            );
+            row.install = on;
+            row.install_locked = lock;
+            if lock {
+                locked_n += 1;
+            }
+        }
+        self.pkg_cursor = 0;
+        self.pkg_offset = 0;
+        self.searching = false;
+        self.search.clear();
+        self.screen = Screen::Install;
+        let n = self.install_count();
+        if let Err(e) = self.sync_list_installs() {
+            self.status = tr_fmt!(
+                "已锁定 {locked_n} 个转移配置包及其硬依赖。写入 install 失败：{e}",
+                "Locked {locked_n} export packages and hard deps. Failed to write install: {e}"
+            );
+        } else {
+            self.status = tr_fmt!(
+                "已锁定 {locked_n} 个转移配置包及其硬依赖（不可取消）。共勾选 {n} 个将在新机安装。c 按 config.toml 的 install 重勾。",
+                "Locked {locked_n} export packages and hard deps (cannot uncheck). {n} selected to install on a new machine. c = re-apply install from config.toml."
+            );
+        }
+    }
+
+    fn handle_install(&mut self, key: KeyEvent) -> Result<()> {
+        if self.searching {
+            match key.code {
+                KeyCode::Esc => {
+                    self.searching = false;
+                    self.search.clear();
+                }
+                KeyCode::Enter => self.searching = false,
+                KeyCode::Backspace => {
+                    self.search.pop();
+                    self.clamp_pkg_cursor();
+                }
+                KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
+                    self.search.push(c);
+                    self.clamp_pkg_cursor();
+                }
+                _ => {}
+            }
+            return Ok(());
+        }
+        match key.code {
+            KeyCode::Esc => {
+                self.screen = Screen::Packages;
+                self.status = tr!(
+                    "已返回转移配置。Enter 再进入新机安装。",
+                    "Back to config export. Enter to choose installs again."
+                )
+                .into();
+            }
+            KeyCode::Char('q') => self.should_quit = true,
+            KeyCode::Char('/') => self.searching = true,
+            KeyCode::Tab => {
+                self.filter_mode = match self.filter_mode {
+                    FilterMode::Explicit => FilterMode::All,
+                    FilterMode::All => FilterMode::Foreign,
+                    FilterMode::Foreign => FilterMode::Explicit,
+                };
+                self.pkg_cursor = 0;
+                self.pkg_offset = 0;
+            }
+            KeyCode::Char(' ') => {
+                if let Some(i) = self.filtered_indices().get(self.pkg_cursor).copied() {
+                    let name = &self.packages[i].pkg.name;
+                    if crate::list::load()
+                        .ok()
+                        .flatten()
+                        .is_some_and(|l| l.is_install_blacklisted(name))
+                    {
+                        self.status = tr!(
+                            "该包在 [package.install_blacklist] 中，不能勾选安装。",
+                            "This package is on [package.install_blacklist] and cannot be checked for install."
+                        )
+                        .into();
+                    } else if self.packages[i].install_locked {
+                        self.status = tr!(
+                            "该包因转移配置（或其硬依赖）必须安装，不能取消。",
+                            "This package is required (exported config or a hard dep) and cannot be unchecked."
+                        )
+                        .into();
+                    } else {
+                        self.packages[i].install = !self.packages[i].install;
+                    }
+                }
+            }
+            KeyCode::Char('a') => {
+                let n = self.set_filtered_install(true);
+                self.status = tr_fmt!(
+                    "已全选当前列表（{n} 个）。",
+                    "Selected all in the current list ({n})."
+                );
+            }
+            KeyCode::Char('n') => {
+                let n = self.set_filtered_install(false);
+                self.status = tr_fmt!(
+                    "已取消可改勾选（锁定的 {n} 个仍安装）。",
+                    "Cleared unlocked packages ({n} locked installs remain)."
+                );
+            }
+            KeyCode::Char('c') => self.apply_install_precheck(),
+            KeyCode::Up | KeyCode::Char('k') => {
+                if self.pkg_cursor > 0 {
+                    self.pkg_cursor -= 1;
+                }
+            }
+            KeyCode::Down | KeyCode::Char('j') => {
+                let n = self.filtered_indices().len();
+                if n > 0 && self.pkg_cursor + 1 < n {
+                    self.pkg_cursor += 1;
+                }
+            }
+            KeyCode::Enter => {
+                if self.install_pkgs().is_empty() {
+                    self.status = tr!(
+                        "请至少勾选一个要在新机安装的包。",
+                        "Select at least one package to install on the new machine."
+                    )
+                    .into();
+                } else if let Err(e) = self.sync_list_installs() {
+                    self.status = tr_fmt!(
+                        "同步 config.toml 失败：{e}",
+                        "Failed to sync config.toml: {e}"
+                    );
                 } else {
                     self.screen = Screen::Scanning;
-                    self.status =
-                        "正在扫描勾选包及其有配置痕迹的依赖，并展开 Include/source 链…".into();
+                    self.status = tr!(
+                        "正在扫描勾选转移配置的包及其有配置痕迹的依赖，并展开 Include/source 链…",
+                        "Scanning packages marked for config export and deps with config traces, expanding Include/source chains…"
+                    )
+                    .into();
                 }
             }
             _ => {}
@@ -380,30 +591,59 @@ impl App {
         terminal: &mut Terminal<CrosstermBackend<io::Stdout>>,
     ) -> Result<()> {
         if crate::privfs::is_root() {
-            self.status = "当前是 root：将直接读系统文件，makepkg 会切回 SUDO_USER。".into();
+            self.status = tr!(
+                "当前是 root：将直接读系统文件，makepkg 会切回 SUDO_USER。",
+                "Running as root: system files will be read directly; makepkg will drop to SUDO_USER."
+            )
+            .into();
             return Ok(());
         }
         disable_raw_mode()?;
         execute!(io::stdout(), LeaveAlternateScreen)?;
         println!();
-        println!("读取 /etc 里仅 root 可读的配置需要 sudo。");
-        println!("不要用 sudo 启动整个 TUI（makepkg 禁止 root）。密码只用于读/复制这些文件。");
-        println!("直接回车取消则跳过无权文件。");
+        println!(
+            "{}",
+            tr!(
+                "读取 /etc 里仅 root 可读的配置需要 sudo。",
+                "sudo is needed to read root-only configs under /etc."
+            )
+        );
+        println!(
+            "{}",
+            tr!(
+                "不要用 sudo 启动整个 TUI（makepkg 禁止 root）。密码只用于读/复制这些文件。",
+                "Do not start the whole TUI with sudo (makepkg forbids root). The password is only used to read/copy those files."
+            )
+        );
+        println!(
+            "{}",
+            tr!(
+                "直接回车取消则跳过无权文件。",
+                "Press Enter to skip files you cannot read."
+            )
+        );
         let ok = crate::privfs::refresh_sudo();
         execute!(io::stdout(), EnterAlternateScreen)?;
         enable_raw_mode()?;
         terminal.clear()?;
         self.status = if ok {
-            "已获取 sudo，开始扫描。".into()
+            tr!("已获取 sudo，开始扫描。", "Got sudo, starting scan.").into()
         } else {
-            "未使用 sudo，将跳过无权读取的文件。".into()
+            tr!(
+                "未使用 sudo，将跳过无权读取的文件。",
+                "sudo not used; files you cannot read will be skipped."
+            )
+            .into()
         };
         Ok(())
     }
 
     fn run_scan(&mut self, terminal: &mut Terminal<CrosstermBackend<io::Stdout>>) -> Result<()> {
-        let pm = self.pm.clone().context("包管理器未初始化")?;
-        let selected = self.checked_pkgs();
+        let pm = self.pm.clone().context(tr!(
+            "包管理器未初始化",
+            "package manager is not initialized"
+        ))?;
+        let selected = self.export_pkgs();
         let installed: Vec<Package> = self.packages.iter().map(|r| r.pkg.clone()).collect();
         let extra = crate::diff::expand_scan_targets(&selected, &installed)
             .len()
@@ -430,21 +670,23 @@ impl App {
                 self.diff_offset = 0;
                 self.screen = Screen::Diffs;
                 self.status = if extra > 0 {
-                    format!(
+                    tr_fmt!(
                         "发现 {} 处改动（另扫了 {} 个有配置痕迹的依赖包）。空格勾选，Enter 进入构建确认。",
+                        "Found {} change(s) (also scanned {} dependency packages with config traces). Space to toggle, Enter to confirm the build.",
                         self.changes.len(),
                         extra
                     )
                 } else {
-                    format!(
+                    tr_fmt!(
                         "发现 {} 处改动。空格勾选，Enter 进入构建确认。",
+                        "Found {} change(s). Space to toggle, Enter to confirm the build.",
                         self.changes.len()
                     )
                 };
             }
             Err(e) => {
-                self.screen = Screen::Packages;
-                self.status = format!("扫描失败：{e}");
+                self.screen = Screen::Install;
+                self.status = tr_fmt!("扫描失败：{e}", "Scan failed: {e}");
             }
         }
         Ok(())
@@ -455,14 +697,32 @@ impl App {
         execute!(io::stdout(), LeaveAlternateScreen)?;
         terminal.show_cursor()?;
         println!();
-        println!("======== arch-expo：写出并构建 ========");
         println!(
-            "输出目录：{}",
-            crate::privfs::normalize_output_dir(&self.meta.output_dir.to_string_lossy()).display()
+            "{}",
+            tr!(
+                "======== arch-expo：写出并构建 ========",
+                "======== arch-expo: write and build ========"
+            )
         );
-        println!("makepkg 日志会直接显示在这里；若要 sudo 密码也可在此输入。");
+        println!(
+            "{}",
+            tr_fmt!(
+                "输出目录：{}",
+                "Output directory: {}",
+                crate::privfs::normalize_output_dir(&self.meta.output_dir.to_string_lossy())
+                    .display()
+            )
+        );
+        println!(
+            "{}",
+            tr!(
+                "makepkg 日志会直接显示在这里；若要 sudo 密码也可在此输入。",
+                "makepkg logs appear here; you can type a sudo password if asked."
+            )
+        );
         println!();
-        let selected = self.checked_pkgs();
+        let export = self.export_pkgs();
+        let install = self.install_pkgs();
         let syncdb = match &self.pm {
             Some(pm) => pm.list_syncdb_names().unwrap_or_else(|_| {
                 self.packages
@@ -473,30 +733,44 @@ impl App {
             }),
             None => HashSet::new(),
         };
-        match write_repo(&self.meta, &selected, &self.changes, &syncdb, self.do_build) {
+        match write_repo(
+            &self.meta,
+            &export,
+            &install,
+            &self.changes,
+            &syncdb,
+            self.do_build,
+        ) {
             Ok(res) => {
                 println!();
                 println!("{}", res.message);
                 self.status = res.message.clone();
                 if res.built {
-                    self.status
-                        .push_str("\n按 p 填写 rsync 并发布到远程；Enter / q 退出。");
+                    self.status.push_str(tr!(
+                        "\n按 p 填写 rsync 并发布到远程；Enter / q 退出。",
+                        "\nPress p to fill in rsync and publish; Enter / q to quit."
+                    ));
                 } else {
-                    self.status
-                        .push_str("\n尚未 makepkg。构建后再按 p 发布，或 Enter / q 退出。");
+                    self.status.push_str(tr!(
+                        "\n尚未 makepkg。构建后再按 p 发布，或 Enter / q 退出。",
+                        "\nNot built yet. Build first, then press p to publish, or Enter / q to quit."
+                    ));
                 }
                 self.result = Some(res);
                 self.screen = Screen::Done;
             }
             Err(e) => {
                 println!();
-                println!("写出失败：{e:#}");
-                self.status = format!("写出失败：{e:#}");
+                println!("{}", tr_fmt!("写出失败：{e:#}", "Write failed: {e:#}"));
+                self.status = tr_fmt!("写出失败：{e:#}", "Write failed: {e:#}");
                 self.screen = Screen::Confirm;
             }
         }
         println!();
-        print!("按 Enter 返回界面… ");
+        print!(
+            "{}",
+            tr!("按 Enter 返回界面… ", "Press Enter to return to the UI… ")
+        );
         let _ = io::stdout().flush();
         let mut buf = String::new();
         let _ = io::stdin().read_line(&mut buf);
@@ -510,8 +784,8 @@ impl App {
     fn handle_diffs(&mut self, key: KeyEvent) -> Result<()> {
         match key.code {
             KeyCode::Esc => {
-                self.screen = Screen::Packages;
-                self.status = "已返回包列表。".into();
+                self.screen = Screen::Install;
+                self.status = tr!("已返回新机安装列表。", "Back to the install list.").into();
             }
             KeyCode::Char('q') => self.should_quit = true,
             KeyCode::Char(' ') => {
@@ -537,7 +811,11 @@ impl App {
             }
             KeyCode::Enter => {
                 self.screen = Screen::Confirm;
-                self.status = "确认输出路径并是否立刻 makepkg。".into();
+                self.status = tr!(
+                    "确认输出路径并是否立刻 makepkg。",
+                    "Confirm the output path and whether to run makepkg now."
+                )
+                .into();
             }
             _ => {}
         }
@@ -550,7 +828,11 @@ impl App {
             KeyCode::Char('b') | KeyCode::Char(' ') => self.do_build = !self.do_build,
             KeyCode::Enter | KeyCode::Char('y') => {
                 self.screen = Screen::Exporting;
-                self.status = "正在离开全屏以显示构建日志，必要时可输入 sudo 密码…".into();
+                self.status = tr!(
+                    "正在离开全屏以显示构建日志，必要时可输入 sudo 密码…",
+                    "Leaving fullscreen for build logs; you can type a sudo password if asked…"
+                )
+                .into();
             }
             KeyCode::Char('q') => self.should_quit = true,
             _ => {}
@@ -559,22 +841,29 @@ impl App {
     }
 
     fn enter_publish(&mut self) {
-        let cfg = match crate::sync::load() {
-            Ok(c) => c,
+        let load_err = match crate::sync::load() {
+            Ok(c) => {
+                self.publish_fields = c.to_fields();
+                None
+            }
             Err(e) => {
-                self.status = format!("读取 [config.sync] 失败，使用空白默认值：{e}");
-                SyncConfig::default()
+                self.publish_fields = SyncConfig::default().to_fields();
+                Some(e)
             }
         };
-        self.publish_fields = cfg.to_fields();
         self.publish_focus = 0;
         self.screen = Screen::Publish;
-        if self.status.starts_with("读取 [config.sync]") {
-            self.status
-                .push_str(" 填写 rsync 目标。Enter 下一项，Ctrl+S 开始同步。Esc 返回。");
-        } else {
-            self.status = "填写 rsync 目标。Enter 下一项，Ctrl+S 开始同步。Esc 返回。".into();
-        }
+        let hint = tr!(
+            "填写 rsync 目标。Enter 下一项，Ctrl+S 开始同步。Esc 返回。",
+            "Fill in the rsync target. Enter next field, Ctrl+S to sync. Esc back."
+        );
+        self.status = match load_err {
+            Some(e) => tr_fmt!(
+                "读取 [config.sync] 失败，使用空白默认值：{e} {hint}",
+                "Failed to load [config.sync], using blanks: {e} {hint}"
+            ),
+            None => hint.into(),
+        };
     }
 
     fn handle_publish(&mut self, key: KeyEvent) -> Result<()> {
@@ -584,7 +873,11 @@ impl App {
         match key.code {
             KeyCode::Esc => {
                 self.screen = Screen::Done;
-                self.status = "已返回完成页。按 p 再发布，Enter / q 退出。".into();
+                self.status = tr!(
+                    "已返回完成页。按 p 再发布，Enter / q 退出。",
+                    "Back to the done page. Press p to publish again, Enter / q to quit."
+                )
+                .into();
             }
             KeyCode::Tab | KeyCode::Down => {
                 if !self.publish_fields.is_empty() {
@@ -625,18 +918,23 @@ impl App {
     fn commit_publish(&mut self) -> Result<()> {
         let cfg = SyncConfig::from_fields(&self.publish_fields);
         if let Err(e) = cfg.validate() {
-            self.status = format!("发布参数无效：{e}");
+            self.status = tr_fmt!("发布参数无效：{e}", "Invalid publish settings: {e}");
             return Ok(());
         }
         let Some(root) = self.result.as_ref().map(|r| r.root.clone()) else {
-            self.status = "没有导出目录，请先完成打包。".into();
+            self.status = tr!(
+                "没有导出目录，请先完成打包。",
+                "No export directory. Finish packaging first."
+            )
+            .into();
             return Ok(());
         };
         match crate::sync::resolve_pkg_dir(&root) {
             Ok(dir) if crate::sync::has_packages(&dir) => {}
             Ok(dir) => {
-                self.status = format!(
+                self.status = tr_fmt!(
                     "没有找到 {}/*.pkg.tar.* 。请先构建仓库再发布。",
+                    "No {}/*.pkg.tar.* found. Build the repo before publishing.",
                     dir.display()
                 );
                 return Ok(());
@@ -647,7 +945,11 @@ impl App {
             }
         }
         self.screen = Screen::Publishing;
-        self.status = "正在离开全屏，显示 ssh / rsync 日志…".into();
+        self.status = tr!(
+            "正在离开全屏，显示 ssh / rsync 日志…",
+            "Leaving fullscreen for ssh / rsync logs…"
+        )
+        .into();
         Ok(())
     }
 
@@ -656,15 +958,24 @@ impl App {
         execute!(io::stdout(), LeaveAlternateScreen)?;
         terminal.show_cursor()?;
         println!();
-        println!("======== arch-expo：发布到远程 ========");
+        println!(
+            "{}",
+            tr!(
+                "======== arch-expo：发布到远程 ========",
+                "======== arch-expo: publish to remote ========"
+            )
+        );
         let cfg = SyncConfig::from_fields(&self.publish_fields);
         let root = self
             .result
             .as_ref()
             .map(|r| r.root.clone())
             .unwrap_or_default();
-        println!("导出目录：{}", root.display());
-        println!("目标：{}", cfg.dest());
+        println!(
+            "{}",
+            tr_fmt!("导出目录：{}", "Export directory: {}", root.display())
+        );
+        println!("{}", tr_fmt!("目标：{}", "Target: {}", cfg.dest()));
         println!();
         match crate::sync::publish(&cfg, &root) {
             Ok(()) => match crate::sync::save(&cfg) {
@@ -672,11 +983,19 @@ impl App {
                     let snippet = cfg.pacman_snippet(&self.meta.repo_name);
                     let saved = crate::sync::sync_dir();
                     println!();
-                    println!("同步完成。已写入 {}", saved.display());
-                    println!("pacman 源应为：");
+                    println!(
+                        "{}",
+                        tr_fmt!(
+                            "同步完成。已写入 {}",
+                            "Sync finished. Wrote {}",
+                            saved.display()
+                        )
+                    );
+                    println!("{}", tr!("pacman 源应为：", "pacman repo snippet:"));
                     println!("{snippet}");
-                    self.status = format!(
+                    self.status = tr_fmt!(
                         "已发布到 {}，并更新 {}\n\n新机 pacman.conf 追加：\n{snippet}",
+                        "Published to {}, updated {}\n\nAppend to pacman.conf on a new machine:\n{snippet}",
                         cfg.dest(),
                         saved.display()
                     );
@@ -684,20 +1003,32 @@ impl App {
                 }
                 Err(e) => {
                     println!();
-                    println!("rsync 成功，但写入 [config.sync] 失败：{e:#}");
-                    self.status = format!("已发布，但写入 config/sync/ 失败：{e:#}");
+                    println!(
+                        "{}",
+                        tr_fmt!(
+                            "rsync 成功，但写入 [config.sync] 失败：{e:#}",
+                            "rsync succeeded, but writing [config.sync] failed: {e:#}"
+                        )
+                    );
+                    self.status = tr_fmt!(
+                        "已发布，但写入 config/sync/ 失败：{e:#}",
+                        "Published, but writing config/sync/ failed: {e:#}"
+                    );
                     self.screen = Screen::Done;
                 }
             },
             Err(e) => {
                 println!();
-                println!("发布失败：{e:#}");
-                self.status = format!("发布失败：{e:#}");
+                println!("{}", tr_fmt!("发布失败：{e:#}", "Publish failed: {e:#}"));
+                self.status = tr_fmt!("发布失败：{e:#}", "Publish failed: {e:#}");
                 self.screen = Screen::Publish;
             }
         }
         println!();
-        print!("按 Enter 返回界面… ");
+        print!(
+            "{}",
+            tr!("按 Enter 返回界面… ", "Press Enter to return to the UI… ")
+        );
         let _ = io::stdout().flush();
         let mut buf = String::new();
         let _ = io::stdin().read_line(&mut buf);
@@ -713,7 +1044,7 @@ impl App {
         let dots = crate::diff::home_dotfile_packages();
         let user_list = crate::list::load().ok().flatten();
         for row in &mut self.packages {
-            row.checked = crate::diff::package_should_check(
+            row.export = crate::diff::package_should_check(
                 &row.pkg.name,
                 &xdg,
                 &dots,
@@ -721,37 +1052,119 @@ impl App {
                 None,
             );
         }
-        match self.sync_list_enables() {
+        match self.sync_list_exports() {
             Ok(()) => {
-                self.status = format!(
+                self.status = tr_fmt!(
                     "已按配置痕迹与 config.toml 勾选 {} 个包。",
-                    self.checked_count()
+                    "Checked {} packages from config traces and config.toml.",
+                    self.export_count()
                 );
             }
             Err(e) => {
-                self.status = format!("已勾选，但写入 config.toml 失败：{e}");
+                self.status = tr_fmt!(
+                    "已勾选，但写入 config.toml 失败：{e}",
+                    "Checked packages, but writing config.toml failed: {e}"
+                );
             }
         }
     }
 
-    fn sync_list_enables(&self) -> Result<()> {
+    fn apply_install_precheck(&mut self) {
+        let exported = self.export_pkgs();
+        let installed: Vec<Package> = self.packages.iter().map(|r| r.pkg.clone()).collect();
+        let locked = crate::pm::hard_dep_closure(&exported, &installed);
+        let user_list = crate::list::load().ok().flatten();
+        for row in &mut self.packages {
+            let (on, lock) = crate::diff::package_install_state(
+                &row.pkg.name,
+                locked.contains(&row.pkg.name),
+                user_list.as_ref(),
+            );
+            row.install = on;
+            row.install_locked = lock;
+        }
+        match self.sync_list_installs() {
+            Ok(()) => {
+                self.status = tr_fmt!(
+                    "已按锁定项与 config.toml 的 install 勾选 {} 个包。",
+                    "Checked {} packages from locks and config.toml install.",
+                    self.install_count()
+                );
+            }
+            Err(e) => {
+                self.status = tr_fmt!(
+                    "已勾选，但写入 config.toml 失败：{e}",
+                    "Checked packages, but writing config.toml failed: {e}"
+                );
+            }
+        }
+    }
+
+    fn sync_list_exports(&self) -> Result<()> {
         let xdg = crate::diff::collect_xdg_stems();
         let dots = crate::diff::home_dotfile_packages();
         let states: Vec<(&str, bool)> = self
             .packages
             .iter()
-            .map(|row| (row.pkg.name.as_str(), row.checked))
+            .map(|row| (row.pkg.name.as_str(), row.export))
             .collect();
-        crate::list::sync_package_enables(&states, |pkg| {
+        crate::list::sync_package_exports(&states, |pkg| {
             crate::diff::should_precheck_package(pkg, &xdg, &dots)
         })
     }
 
-    fn set_filtered_checked(&mut self, checked: bool) -> usize {
+    fn sync_list_installs(&self) -> Result<()> {
+        let states: Vec<(&str, bool)> = self
+            .packages
+            .iter()
+            .map(|row| (row.pkg.name.as_str(), row.install))
+            .collect();
+        crate::list::sync_package_installs(&states)
+    }
+
+    fn set_filtered_export(&mut self, on: bool) -> usize {
+        let blocked = crate::list::load().ok().flatten();
         let indices = self.filtered_indices();
-        let n = indices.len();
+        let mut n = 0usize;
         for i in indices {
-            self.packages[i].checked = checked;
+            if on
+                && blocked
+                    .as_ref()
+                    .is_some_and(|l| l.is_pkg_blacklisted(&self.packages[i].pkg.name))
+            {
+                self.packages[i].export = false;
+                continue;
+            }
+            self.packages[i].export = on;
+            n += 1;
+        }
+        n
+    }
+
+    fn set_filtered_install(&mut self, on: bool) -> usize {
+        let blocked = crate::list::load().ok().flatten();
+        let indices = self.filtered_indices();
+        let mut n = 0usize;
+        for i in indices {
+            if blocked
+                .as_ref()
+                .is_some_and(|l| l.is_install_blacklisted(&self.packages[i].pkg.name))
+            {
+                self.packages[i].install = false;
+                self.packages[i].install_locked = false;
+                continue;
+            }
+            if self.packages[i].install_locked {
+                self.packages[i].install = true;
+                if !on {
+                    n += 1;
+                }
+            } else {
+                self.packages[i].install = on;
+                if on {
+                    n += 1;
+                }
+            }
         }
         n
     }
@@ -771,10 +1184,18 @@ impl App {
             .collect()
     }
 
-    pub fn checked_pkgs(&self) -> Vec<Package> {
+    pub fn export_pkgs(&self) -> Vec<Package> {
         self.packages
             .iter()
-            .filter(|r| r.checked)
+            .filter(|r| r.export)
+            .map(|r| r.pkg.clone())
+            .collect()
+    }
+
+    pub fn install_pkgs(&self) -> Vec<Package> {
+        self.packages
+            .iter()
+            .filter(|r| r.install)
             .map(|r| r.pkg.clone())
             .collect()
     }
@@ -788,8 +1209,16 @@ impl App {
         }
     }
 
-    pub fn checked_count(&self) -> usize {
-        self.packages.iter().filter(|r| r.checked).count()
+    pub fn export_count(&self) -> usize {
+        self.packages.iter().filter(|r| r.export).count()
+    }
+
+    pub fn install_count(&self) -> usize {
+        self.packages.iter().filter(|r| r.install).count()
+    }
+
+    pub fn locked_install_count(&self) -> usize {
+        self.packages.iter().filter(|r| r.install_locked).count()
     }
 
     pub fn selected_change_count(&self) -> usize {

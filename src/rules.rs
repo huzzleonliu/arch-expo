@@ -10,7 +10,12 @@ use serde::Deserialize;
 static RULES: OnceLock<Rules> = OnceLock::new();
 
 pub fn rules() -> &'static Rules {
-    RULES.get_or_init(|| crate::cfg::load_rules().expect("内置扫描规则无效"))
+    RULES.get_or_init(|| {
+        crate::cfg::load_rules().expect(crate::tr!(
+            "内置扫描规则无效",
+            "invalid built-in scan rules"
+        ))
+    })
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]

@@ -6,6 +6,8 @@ use std::path::{Path, PathBuf};
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 
+use crate::{tr, tr_fmt};
+
 const META_HEADER: &str = "\
 # arch-expo [config.meta]（仓库名、输出目录等）
 # 对应 ~/.config/arch-expo/config/meta/init.toml。
@@ -39,7 +41,7 @@ impl Default for Metadata {
             repo_name: "my-config-repo".into(),
             maintainer: user.clone(),
             url: format!("https://github.com/{user}/arch-expo"),
-            pkgver: "0.1.0".into(),
+            pkgver: today_pkgver(),
             prefix: "arch-expo".into(),
             output_dir: home.join("arch-expo-out"),
             description: "Exported local packages and configs".into(),
@@ -50,28 +52,54 @@ impl Default for Metadata {
 impl Metadata {
     pub fn to_wizard_fields(&self) -> Vec<(&'static str, String)> {
         vec![
-            ("仓库名 (pacman 段名 / 元包名)", self.repo_name.clone()),
-            ("维护者", self.maintainer.clone()),
-            ("项目 URL", self.url.clone()),
-            ("配置包前缀", self.prefix.clone()),
-            ("版本 pkgver", self.pkgver.clone()),
-            ("输出目录", self.output_dir.display().to_string()),
-            ("元包描述", self.description.clone()),
+            (
+                tr!(
+                    "仓库名 (pacman 段名 / 元包名)",
+                    "Repo name (pacman section / meta pkg)"
+                ),
+                self.repo_name.clone(),
+            ),
+            (tr!("维护者", "Maintainer"), self.maintainer.clone()),
+            (tr!("项目 URL", "Project URL"), self.url.clone()),
+            (tr!("配置包前缀", "Overlay prefix"), self.prefix.clone()),
+            (
+                tr!(
+                    "版本 pkgver（默认当天 YYYY.MM.DD）",
+                    "Version pkgver (default: today's YYYY.MM.DD)"
+                ),
+                self.pkgver.clone(),
+            ),
+            (
+                tr!("输出目录", "Output directory"),
+                self.output_dir.display().to_string(),
+            ),
+            (
+                tr!("元包描述", "Meta package description"),
+                self.description.clone(),
+            ),
         ]
     }
 
     pub fn validate(&self) -> Result<()> {
         if !valid_pkgname(&self.repo_name) {
-            bail!(
+            bail!(tr_fmt!(
                 "仓库名 {:?} 不是合法 pkgname（仅 a-z 0-9 @._+-）",
+                "repo name {:?} is not a valid pkgname (a-z 0-9 @._+- only)",
                 self.repo_name
-            );
+            ));
         }
         if !valid_pkgname(&self.prefix) {
-            bail!("包名前缀 {:?} 不是合法 pkgname", self.prefix);
+            bail!(tr_fmt!(
+                "包名前缀 {:?} 不是合法 pkgname",
+                "package prefix {:?} is not a valid pkgname",
+                self.prefix
+            ));
+        }
+        if self.pkgver.trim().is_empty() {
+            bail!(tr!("pkgver 不能为空", "pkgver must not be empty"));
         }
         if self.maintainer.trim().is_empty() {
-            bail!("维护者不能为空");
+            bail!(tr!("维护者不能为空", "maintainer must not be empty"));
         }
         Ok(())
     }
@@ -103,6 +131,24 @@ impl Metadata {
             },
             description: nonempty(self.description, d.description),
         }
+    }
+}
+
+/// 本地日历日，用作导出仓 `pkgver`（如 `2026.08.29`）。与 arch-expo 的 Cargo 版本无关。
+pub fn today_pkgver() -> String {
+    unsafe {
+        let mut now: libc::time_t = 0;
+        libc::time(&mut now);
+        let mut tm: libc::tm = std::mem::zeroed();
+        if libc::localtime_r(&now, &mut tm).is_null() {
+            return "1970.01.01".into();
+        }
+        format!(
+            "{:04}.{:02}.{:02}",
+            tm.tm_year + 1900,
+            tm.tm_mon + 1,
+            tm.tm_mday
+        )
     }
 }
 
@@ -163,21 +209,24 @@ pub fn save(meta: &Metadata) -> Result<()> {
 }
 
 fn load_from(path: &Path) -> Result<Metadata> {
-    let text = fs::read_to_string(path).with_context(|| format!("读取 {}", path.display()))?;
+    let text =
+        fs::read_to_string(path).with_context(|| tr_fmt!("读取 {}", "read {}", path.display()))?;
     let meta: Metadata =
-        toml::from_str(&text).with_context(|| format!("解析 {}", path.display()))?;
+        toml::from_str(&text).with_context(|| tr_fmt!("解析 {}", "parse {}", path.display()))?;
     Ok(meta.overlay_defaults())
 }
 
 fn save_to(path: &Path, meta: &Metadata) -> Result<()> {
     if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).with_context(|| format!("创建 {}", parent.display()))?;
+        fs::create_dir_all(parent)
+            .with_context(|| tr_fmt!("创建 {}", "create {}", parent.display()))?;
     }
     let body = format!(
         "{META_HEADER}\n{}",
-        toml::to_string_pretty(meta).context("序列化 [config.meta]")?
+        toml::to_string_pretty(meta)
+            .context(tr!("序列化 [config.meta]", "serialize [config.meta]"))?
     );
-    fs::write(path, body).with_context(|| format!("写入 {}", path.display()))?;
+    fs::write(path, body).with_context(|| tr_fmt!("写入 {}", "write {}", path.display()))?;
     Ok(())
 }
 
@@ -223,5 +272,14 @@ mod tests {
         let text = fs::read_to_string(&path).unwrap();
         assert!(text.contains("[config.meta]"));
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn today_pkgver_is_ymd() {
+        let v = today_pkgver();
+        let re = regex::Regex::new(r"^[0-9]{4}\.[0-9]{2}\.[0-9]{2}$").unwrap();
+        assert!(re.is_match(&v), "pkgver {v}");
+        let d = Metadata::default();
+        assert_eq!(d.pkgver, v);
     }
 }

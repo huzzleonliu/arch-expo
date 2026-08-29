@@ -1,6 +1,6 @@
 # 简介
 
-[返回 README](../README.md) · [安装](install.md) · [运行逻辑](runtime.md) · [配置](config.md) · [作者](author.md)
+[返回 README](../README.md) · [English](en/intro.md) · [安装](install.md) · [运行逻辑](runtime.md) · [配置](config.md) · [作者](author.md)
 
 ## 这是什么
 
@@ -16,9 +16,9 @@
 
 | 产物 | 作用 |
 | --- | --- |
-| `{仓库名}` 元包 | 勾选且能在同步库解析的软件 + overlay 写入 `depends`；AUR、以及未勾选但扫到配置的依赖写入 `optdepends` |
+| `{仓库名}` 元包 | 转移配置且能在同步库解析的软件 + overlay 写入 `depends`（装不上则整次失败）；其余新机安装由 `*-apply` 逐个装（失败跳过）；AUR 转移配置与未勾选但扫到配置的依赖写入 `optdepends` |
 | `{仓库名}-aur` | 仅 AUR 依赖的伴侣 PKGBUILD，给 `paru -Bi` 用，不进 `repo-add` |
-| `{前缀}-<程序>` overlay | 该程序改动过的配置；`*-apply` 写入家目录，`sudo *-apply --system` 写入 `/etc` |
+| `{前缀}-<程序>` overlay | 该程序改动过的配置；与元包共用 `pkgver`；`*-apply` 写入家目录，`sudo *-apply --system` 写入 `/etc` |
 | `common/apply-lib.sh` | 备份、合并目录、按清单安装等公共函数 |
 
 系统文件不打进官方包已占用的路径（避免 pacman 冲突），只放在 `/usr/share/<配置包>/`，安装后再 apply。密钥、`machine-id`、`ssh_host_*` 等默认不会导出。

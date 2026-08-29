@@ -88,11 +88,52 @@ expo_is_system_path() {
   local p="$1"
   [[ "$p" == /etc/* || "$p" == /usr/local/* || "$p" == /var/* ]]
 }
+
+# 安装一个包：已装则跳过；失败打印后继续（不中断）。仓库包用 pacman，否则 paru/yay。
+expo_try_install_pkg() {
+  local pkg="$1"
+  if pacman -Qq "$pkg" >/dev/null 2>&1; then
+    echo "已安装 ${pkg}"
+    return 0
+  fi
+  echo "==> 安装 ${pkg}"
+  local -a cmd
+  if pacman -Si "$pkg" >/dev/null 2>&1; then
+    if [[ "$(id -u)" -eq 0 ]]; then
+      cmd=(pacman -S --noconfirm --needed "$pkg")
+    else
+      cmd=(sudo pacman -S --noconfirm --needed "$pkg")
+    fi
+  elif command -v paru >/dev/null 2>&1; then
+    cmd=(paru -S --noconfirm --needed "$pkg")
+  elif command -v yay >/dev/null 2>&1; then
+    cmd=(yay -S --noconfirm --needed "$pkg")
+  else
+    echo "跳过 ${pkg}：不在同步库且没有 paru/yay"
+    return 0
+  fi
+  if ! "${cmd[@]}"; then
+    echo "跳过 ${pkg}：安装失败"
+  fi
+  return 0
+}
+
+# 按清单逐个安装。空文件或不存在则什么都不做。
+expo_try_install_list() {
+  local list="$1"
+  [[ -f "$list" ]] || return 0
+  local pkg
+  while read -r pkg; do
+    [[ -z "$pkg" || "$pkg" == \#* ]] && continue
+    expo_try_install_pkg "$pkg"
+  done < "$list"
+}
 "#;
 
 pub const BUILD_REPO_SH: &str = r#"#!/usr/bin/env bash
 # 遍历 pkgbuilds/*，makepkg 后 repo-add。
 # 可选参数：只构建指定目录名，例如 ./scripts/build-repo.sh arch-expo-zsh
+# 磁盘上的旧 .pkg.tar.* 一律保留，便于 pacman -U 回退；不要加 repo-add -R。
 set -euo pipefail
 
 REPO_NAME="${REPO_NAME:-__REPO_NAME__}"
@@ -100,6 +141,7 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 PKG_ROOT="${ROOT}/pkgbuilds"
 OUT_DIR="${ROOT}/repo/x86_64"
 LIMIT=("$@")
+ADDED=()
 
 mkdir -p "${OUT_DIR}"
 shopt -s nullglob
@@ -117,13 +159,28 @@ for pkgdir in "${PKG_ROOT}"/*; do
     rm -rf src pkg
     makepkg -df --noconfirm --clean
   )
-  cp -f "${pkgdir}"/*.pkg.tar.zst "${OUT_DIR}/" 2>/dev/null || \
-    cp -f "${pkgdir}"/*.pkg.tar.* "${OUT_DIR}/"
+  cands=("${pkgdir}"/*.pkg.tar.zst "${pkgdir}"/*.pkg.tar.xz)
+  newest=""
+  for f in "${cands[@]}"; do
+    if [[ -z "$newest" || "$f" -nt "$newest" ]]; then
+      newest="$f"
+    fi
+  done
+  if [[ -z "$newest" || ! -f "$newest" ]]; then
+    echo "未生成软件包：${pkgdir}"
+    continue
+  fi
+  cp -f "$newest" "${OUT_DIR}/"
+  ADDED+=("${OUT_DIR}/$(basename "$newest")")
 done
 
-echo "==> 生成仓库数据库 ${REPO_NAME}.db.tar.zst"
-rm -f "${OUT_DIR}/${REPO_NAME}".db* "${OUT_DIR}/${REPO_NAME}".files*
-repo-add "${OUT_DIR}/${REPO_NAME}.db.tar.zst" "${OUT_DIR}"/*.pkg.tar.zst
+if ((${#ADDED[@]} == 0)); then
+  echo "没有新包可加入仓库"
+  exit 1
+fi
+
+echo "==> 更新仓库数据库 ${REPO_NAME}.db.tar.zst（只登记本次构建的包，旧文件留在磁盘）"
+repo-add "${OUT_DIR}/${REPO_NAME}.db.tar.zst" "${ADDED[@]}"
 echo "完成：${OUT_DIR}"
 "#;
 
@@ -139,7 +196,7 @@ EOF
 "#;
 
 pub const INSTALL_AUR_SH: &str = r#"#!/usr/bin/env bash
-# 安装元包里未写入 depends 的 AUR / 非同步库依赖（paru 会从 AUR 解析）。
+# 安装元包里未写入 depends 的、勾选了转移配置的 AUR 包（paru 会从 AUR 解析）。
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 LIST="${ROOT}/pkgbuilds/__META_PKG__/aur-packages.list"
@@ -163,3 +220,32 @@ else
 fi
 exec "$HELPER" -S --needed -- "${pkgs[@]}"
 "#;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn build_repo_keeps_old_pkg_files() {
+        let add = BUILD_REPO_SH
+            .lines()
+            .find(|l| l.trim_start().starts_with("repo-add "))
+            .expect("repo-add invocation");
+        assert!(
+            !add.contains(" -R"),
+            "repo-add must not remove old package files: {add}"
+        );
+        assert!(
+            !BUILD_REPO_SH.contains("*.db"),
+            "must not wipe and rebuild the db from every file in the repo dir"
+        );
+        assert!(
+            BUILD_REPO_SH.contains("ADDED"),
+            "repo-add should only register this run's packages"
+        );
+        assert!(
+            BUILD_REPO_SH.contains("旧文件留在磁盘"),
+            "script should document keeping old packages"
+        );
+    }
+}

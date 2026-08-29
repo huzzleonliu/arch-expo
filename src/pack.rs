@@ -13,6 +13,7 @@ use crate::diff::FileChange;
 use crate::meta::Metadata;
 use crate::pm::Package;
 use crate::templates::{APPLY_LIB, BUILD_REPO_SH, INSTALL_AUR_SH, PACMAN_SNIPPET_SH};
+use crate::{tr, tr_fmt};
 
 #[derive(Debug, Clone)]
 pub struct PackResult {
@@ -30,7 +31,8 @@ struct ManifestEntry {
 
 pub fn write_repo(
     meta: &Metadata,
-    selected_pkgs: &[Package],
+    export_pkgs: &[Package],
+    install_pkgs: &[Package],
     changes: &[FileChange],
     syncdb: &HashSet<String>,
     do_build: bool,
@@ -41,11 +43,14 @@ pub fn write_repo(
     crate::privfs::ensure_writable_dir(&root)?;
     let corrected = root != original;
 
-    fs::create_dir_all(root.join("common")).with_context(|| "创建 common")?;
-    fs::create_dir_all(root.join("scripts")).with_context(|| "创建 scripts")?;
-    fs::create_dir_all(root.join("repo/x86_64")).with_context(|| "创建 repo/x86_64")?;
+    fs::create_dir_all(root.join("common")).with_context(|| tr!("创建 common", "create common"))?;
+    fs::create_dir_all(root.join("scripts"))
+        .with_context(|| tr!("创建 scripts", "create scripts"))?;
+    fs::create_dir_all(root.join("repo/x86_64"))
+        .with_context(|| tr!("创建 repo/x86_64", "create repo/x86_64"))?;
 
-    fs::write(root.join("common/apply-lib.sh"), APPLY_LIB).with_context(|| "写入 apply-lib.sh")?;
+    fs::write(root.join("common/apply-lib.sh"), APPLY_LIB)
+        .with_context(|| tr!("写入 apply-lib.sh", "write apply-lib.sh"))?;
 
     let mut groups: BTreeMap<String, Vec<&FileChange>> = BTreeMap::new();
     for ch in changes.iter().filter(|c| c.selected) {
@@ -61,13 +66,14 @@ pub fn write_repo(
     let mut packed = 0usize;
     let mut skipped_perm: Vec<String> = Vec::new();
     let mut skipped_other: Vec<String> = Vec::new();
-    let selected_names: HashSet<String> = selected_pkgs.iter().map(|p| p.name.clone()).collect();
+    let selected_names: HashSet<String> = export_pkgs.iter().map(|p| p.name.clone()).collect();
 
     for (origin, files) in &groups {
         let pkgname = meta.overlay_pkgname(origin);
         let cfg_dir = root.join("pkgbuilds").join(&pkgname);
         let files_dir = cfg_dir.join("files");
-        fs::create_dir_all(&files_dir).with_context(|| format!("创建 {}", files_dir.display()))?;
+        fs::create_dir_all(&files_dir)
+            .with_context(|| tr_fmt!("创建 {}", "create {}", files_dir.display()))?;
 
         let mut manifest = Vec::new();
         for ch in files {
@@ -82,14 +88,19 @@ pub fn write_repo(
                 }
             };
             if let Some(parent) = dest.parent() {
-                fs::create_dir_all(parent).with_context(|| format!("创建 {}", parent.display()))?;
+                fs::create_dir_all(parent)
+                    .with_context(|| tr_fmt!("创建 {}", "create {}", parent.display()))?;
             }
             match crate::privfs::copy_file(&ch.path, &dest) {
                 Ok(()) => {}
                 Err(e) => {
                     let msg = format!("{} ({e})", ch.path.display());
                     let err = format!("{e:#}");
-                    if err.contains("Permission denied") || err.contains("无权") {
+                    if err.contains("Permission denied")
+                        || err.contains("无权")
+                        || err.contains("cannot read")
+                        || err.contains("sudo required")
+                    {
                         skipped_perm.push(msg);
                     } else {
                         skipped_other.push(msg);
@@ -148,19 +159,13 @@ pub fn write_repo(
         overlay_names.push(pkgname);
     }
 
-    let old_unified = root
-        .join("pkgbuilds")
-        .join(format!("{}-configs", meta.prefix));
-    if old_unified.exists() {
-        fs::remove_dir_all(&old_unified).ok();
-    }
-
     extra_origins.sort();
     extra_origins.dedup();
-    let aur_pkgs = write_meta_pkgbuild(
+    let (aur_pkgs, extra_install) = write_meta_pkgbuild(
         &root,
         meta,
-        selected_pkgs,
+        export_pkgs,
+        install_pkgs,
         &overlay_names,
         &extra_origins,
         syncdb,
@@ -176,7 +181,8 @@ pub fn write_repo(
     write_readme(
         &root,
         meta,
-        selected_pkgs.len(),
+        export_pkgs.len(),
+        extra_install.len(),
         packed,
         &overlay_names,
         &aur_pkgs,
@@ -184,31 +190,39 @@ pub fn write_repo(
     )?;
 
     let mut built = false;
-    let mut message = format!(
-        "已写出 {} 个文件到 {}\n元包 {}：{} 个勾选同步库软件（硬依赖）+ {} 个配置包 + {} 个 AUR / {} 个未勾选依赖（软依赖）\n配置包：{}",
+    let overlays = if overlay_names.is_empty() {
+        tr!("(无)", "(none)").to_string()
+    } else {
+        overlay_names.join(" ")
+    };
+    let mut message = tr_fmt!(
+        "已写出 {} 个文件到 {}\n元包 {}：转移配置 {} 个同步库软件（硬依赖，装不上则中断）+ {} 个配置包；其余 {} 个由 *-apply 逐个安装（失败跳过）；{} 个 AUR 转移配置 / {} 个未勾选依赖（软依赖）\n配置包：{}",
+        "Wrote {} files to {}\nMeta package {}: {} export sync-db packages (hard deps, abort if missing) + {} overlays; {} extra packages installed one-by-one by *-apply (skip failures); {} export AUR / {} unchecked deps (optional)\nOverlays: {}",
         packed,
         root.display(),
         meta.meta_pkgname(),
-        selected_pkgs.iter().filter(|p| syncdb.contains(&p.name)).count(),
+        export_pkgs
+            .iter()
+            .filter(|p| syncdb.contains(&p.name))
+            .count(),
         overlay_names.len(),
+        extra_install.len(),
         aur_pkgs.len(),
         extra_origins.len(),
-        if overlay_names.is_empty() {
-            "(无)".into()
-        } else {
-            overlay_names.join(" ")
-        }
+        overlays
     );
     if corrected {
-        message.push_str(&format!(
+        message.push_str(&tr_fmt!(
             "\n输出路径已纠正：{} → {}",
+            "\nOutput path rewritten: {} → {}",
             original.display(),
             root.display()
         ));
     }
     if !skipped_perm.is_empty() {
-        message.push_str(&format!(
+        message.push_str(&tr_fmt!(
             "\n跳过 {} 个无权读取的文件（可先在普通终端 sudo -v）",
+            "\nSkipped {} unreadable file(s) (try sudo -v in a normal terminal first)",
             skipped_perm.len()
         ));
         for s in skipped_perm.iter().take(5) {
@@ -219,7 +233,11 @@ pub fn write_repo(
         }
     }
     if !skipped_other.is_empty() {
-        message.push_str(&format!("\n跳过 {} 个其它文件", skipped_other.len()));
+        message.push_str(&tr_fmt!(
+            "\n跳过 {} 个其它文件",
+            "\nSkipped {} other file(s)",
+            skipped_other.len()
+        ));
         for s in skipped_other.iter().take(5) {
             message.push_str(&format!("\n  - {s}"));
         }
@@ -234,11 +252,15 @@ pub fn write_repo(
         match run_build(&root) {
             Ok(()) => {
                 built = true;
-                message.push_str("\n已执行 scripts/build-repo.sh");
+                message.push_str(tr!(
+                    "\n已执行 scripts/build-repo.sh",
+                    "\nRan scripts/build-repo.sh"
+                ));
             }
             Err(e) => {
-                message.push_str(&format!(
-                    "\n源码已写出，但构建失败（可稍后手动 ./scripts/build-repo.sh）：{e}"
+                message.push_str(&tr_fmt!(
+                    "\n源码已写出，但构建失败（可稍后手动 ./scripts/build-repo.sh）：{e}",
+                    "\nSource written, but the build failed (you can run ./scripts/build-repo.sh later): {e}"
                 ));
             }
         }
@@ -314,16 +336,31 @@ fn next_pkgrel(pkgbuild: &Path, pkgver: &str, sig: &str, sig_path: &Path) -> u32
     old_rel.saturating_add(1).max(2)
 }
 
+fn pkgbuild_preamble(maint: &str) -> String {
+    format!(
+        "# Maintainer: {}\n# Generated by arch-expo {}\n",
+        maint,
+        env!("CARGO_PKG_VERSION")
+    )
+}
+
 fn dest_under(files_dir: &Path, abs: &Path) -> Result<PathBuf> {
     let abs = crate::privfs::normalize_path(abs);
     let rel = stash_rel(&abs);
     let rel_path = Path::new(&rel);
     if rel_path.is_absolute() {
-        anyhow::bail!("拒绝把绝对路径写到包外: {rel}");
+        anyhow::bail!(tr_fmt!(
+            "拒绝把绝对路径写到包外: {rel}",
+            "refusing to write absolute path outside the package: {rel}"
+        ));
     }
     let dest = crate::privfs::normalize_lexically(&files_dir.join(rel_path));
     if !dest.starts_with(files_dir) {
-        anyhow::bail!("拒绝写到输出目录之外: {}", dest.display());
+        anyhow::bail!(tr_fmt!(
+            "拒绝写到输出目录之外: {}",
+            "refusing to write outside the output directory: {}",
+            dest.display()
+        ));
     }
     Ok(dest)
 }
@@ -480,8 +517,7 @@ fn write_overlay_pkgbuild(
         None => "arch-expo extra files not owned by a package".into(),
     };
     let body = format!(
-        r#"# Maintainer: {maint}
-pkgname={pkgname}
+        r#"{preamble}pkgname={pkgname}
 pkgver={ver}
 pkgrel={pkgrel}
 pkgdesc="{desc}"
@@ -499,7 +535,7 @@ package() {{
     install -Dm644 "${{startdir}}/../../common/apply-lib.sh" "${{share}}/apply-lib.sh"
 }}
 "#,
-        maint = meta.maintainer,
+        preamble = pkgbuild_preamble(&meta.maintainer),
         pkgname = pkgname,
         ver = meta.pkgver,
         pkgrel = pkgrel,
@@ -512,22 +548,40 @@ package() {{
     Ok(())
 }
 
+fn write_name_list(path: &Path, names: &[String]) -> Result<()> {
+    if names.is_empty() {
+        let _ = fs::remove_file(path);
+        return Ok(());
+    }
+    fs::write(
+        path,
+        names.iter().fold(String::new(), |mut s, o| {
+            s.push_str(o);
+            s.push('\n');
+            s
+        }),
+    )?;
+    Ok(())
+}
+
 fn write_meta_pkgbuild(
     root: &Path,
     meta: &Metadata,
-    selected: &[Package],
+    export_pkgs: &[Package],
+    install_pkgs: &[Package],
     overlays: &[String],
     extra_origins: &[String],
     syncdb: &HashSet<String>,
-) -> Result<Vec<String>> {
+) -> Result<(Vec<String>, Vec<String>)> {
     let dir = root.join("pkgbuilds").join(meta.meta_pkgname());
     fs::create_dir_all(&dir)?;
-    let mut repo_deps: Vec<String> = selected
+    let export_names: HashSet<&str> = export_pkgs.iter().map(|p| p.name.as_str()).collect();
+    let mut repo_deps: Vec<String> = export_pkgs
         .iter()
         .filter(|p| syncdb.contains(&p.name))
         .map(|p| p.name.replace('\'', ""))
         .collect();
-    let aur_deps: Vec<String> = selected
+    let mut aur_export: Vec<String> = export_pkgs
         .iter()
         .filter(|p| !syncdb.contains(&p.name))
         .map(|p| p.name.replace('\'', ""))
@@ -537,9 +591,15 @@ fn write_meta_pkgbuild(
     }
     repo_deps.sort();
     repo_deps.dedup();
-    let mut aur_sorted = aur_deps.clone();
-    aur_sorted.sort();
-    aur_sorted.dedup();
+    aur_export.sort();
+    aur_export.dedup();
+    let mut extra_install: Vec<String> = install_pkgs
+        .iter()
+        .filter(|p| !export_names.contains(p.name.as_str()))
+        .map(|p| p.name.replace('\'', ""))
+        .collect();
+    extra_install.sort();
+    extra_install.dedup();
     write_meta_apply(&dir.join("apply.sh"), meta.meta_pkgname())?;
     fs::write(
         dir.join("overlays.list"),
@@ -549,39 +609,23 @@ fn write_meta_pkgbuild(
             s
         }),
     )?;
-    fs::write(
-        dir.join("aur-packages.list"),
-        aur_sorted.iter().fold(String::new(), |mut s, o| {
-            s.push_str(o);
-            s.push('\n');
-            s
-        }),
-    )?;
-    let opt_list = dir.join("optional-packages.list");
-    if extra_origins.is_empty() {
-        let _ = fs::remove_file(&opt_list);
-    } else {
-        fs::write(
-            &opt_list,
-            extra_origins.iter().fold(String::new(), |mut s, o| {
-                s.push_str(o);
-                s.push('\n');
-                s
-            }),
-        )?;
-    }
+    write_name_list(&dir.join("aur-packages.list"), &aur_export)?;
+    write_name_list(&dir.join("optional-packages.list"), extra_origins)?;
+    write_name_list(&dir.join("install-packages.list"), &extra_install)?;
     write_meta_install_file(
         &dir.join(format!("{}.install", meta.meta_pkgname())),
         meta.meta_pkgname(),
-        !aur_sorted.is_empty(),
+        !aur_export.is_empty(),
         !extra_origins.is_empty(),
+        !extra_install.is_empty(),
     )?;
     let sig = format!(
-        "repo:{}\naur:{}\noverlays:{}\noptional:{}",
+        "repo:{}\naur:{}\noverlays:{}\noptional:{}\nextra:{}",
         repo_deps.join("\n"),
-        aur_sorted.join("\n"),
+        aur_export.join("\n"),
         overlays.join("\n"),
-        extra_origins.join("\n")
+        extra_origins.join("\n"),
+        extra_install.join("\n")
     );
     let pkgrel = next_pkgrel(
         &dir.join("PKGBUILD"),
@@ -601,10 +645,13 @@ fn write_meta_pkgbuild(
             }
         })
         .collect();
-    opt_items.extend(aur_sorted.iter().map(|n| {
+    opt_items.extend(aur_export.iter().map(|n| {
         format!(
             "{n}: not in enabled pacman repos (AUR); install with paru / scripts/install-aur.sh"
         )
+    }));
+    opt_items.extend(extra_install.iter().map(|n| {
+        format!("{n}: extra package; installed one-by-one by *-apply (failures skipped)")
     }));
     opt_items.sort();
     opt_items.dedup();
@@ -613,25 +660,27 @@ fn write_meta_pkgbuild(
     } else {
         pkgbuild_array("optdepends", &opt_items)
     };
-    let extra_install = {
-        let mut s = String::new();
-        if !aur_sorted.is_empty() {
-            s.push_str(
-                r#"    install -Dm644 "${startdir}/aur-packages.list" "${share}/aur-packages.list"
+    let mut extra_files = String::new();
+    if !aur_export.is_empty() {
+        extra_files.push_str(
+            r#"    install -Dm644 "${startdir}/aur-packages.list" "${share}/aur-packages.list"
 "#,
-            );
-        }
-        if !extra_origins.is_empty() {
-            s.push_str(
-                r#"    install -Dm644 "${startdir}/optional-packages.list" "${share}/optional-packages.list"
+        );
+    }
+    if !extra_origins.is_empty() {
+        extra_files.push_str(
+            r#"    install -Dm644 "${startdir}/optional-packages.list" "${share}/optional-packages.list"
 "#,
-            );
-        }
-        s
-    };
+        );
+    }
+    if !extra_install.is_empty() {
+        extra_files.push_str(
+            r#"    install -Dm644 "${startdir}/install-packages.list" "${share}/install-packages.list"
+"#,
+        );
+    }
     let body = format!(
-        r#"# Maintainer: {maint}
-pkgname={name}
+        r#"{preamble}pkgname={name}
 pkgver={ver}
 pkgrel={pkgrel}
 pkgdesc="{desc}"
@@ -643,11 +692,11 @@ package() {{
     local share="${{pkgdir}}/usr/share/${{pkgname}}"
     install -d "${{share}}"
     install -Dm644 "${{startdir}}/overlays.list" "${{share}}/overlays.list"
-{extra_install}    install -Dm755 "${{startdir}}/apply.sh" "${{pkgdir}}/usr/bin/${{pkgname}}-apply"
+{extra_files}    install -Dm755 "${{startdir}}/apply.sh" "${{pkgdir}}/usr/bin/${{pkgname}}-apply"
     install -Dm644 "${{startdir}}/../../common/apply-lib.sh" "${{share}}/apply-lib.sh"
 }}
 "#,
-        maint = meta.maintainer,
+        preamble = pkgbuild_preamble(&meta.maintainer),
         name = meta.meta_pkgname(),
         ver = meta.pkgver,
         pkgrel = pkgrel,
@@ -655,10 +704,10 @@ package() {{
         url = meta.url,
         depends = depends,
         optdepends = optdepends,
-        extra_install = extra_install,
+        extra_files = extra_files,
     );
     fs::write(dir.join("PKGBUILD"), body)?;
-    Ok(aur_sorted)
+    Ok((aur_export, extra_install))
 }
 
 fn pkgbuild_array(key: &str, items: &[String]) -> String {
@@ -755,13 +804,24 @@ fn write_meta_install_file(
     pkgname: &str,
     has_aur: bool,
     has_optional: bool,
+    has_extra_install: bool,
 ) -> Result<()> {
     let mut extra_msg = String::new();
+    if has_extra_install {
+        extra_msg.push_str(&format!(
+            r#"
+
+其余要装的软件在 /usr/share/{pkgname}/install-packages.list。
+{pkgname}-apply 会先逐个安装（失败则跳过），再写入家目录配置。
+只铺配置、不装软件：{pkgname}-apply --skip-packages
+"#
+        ));
+    }
     if has_aur {
         extra_msg.push_str(&format!(
             r#"
 
-勾选的 AUR 包没有写进 depends。需要时再执行：
+勾选了转移配置的 AUR 包没有写进 depends。需要时再执行：
 
   paru -S --needed - < /usr/share/{pkgname}/aur-packages.list
 
@@ -773,7 +833,7 @@ fn write_meta_install_file(
         extra_msg.push_str(&format!(
             r#"
 
-未勾选、但扫到配置的依赖写在 optdepends，不会自动安装：
+未勾选转移配置、但扫到配置的依赖写在 optdepends，不会自动安装：
 
   cat /usr/share/{pkgname}/optional-packages.list
 "#
@@ -782,7 +842,7 @@ fn write_meta_install_file(
     let body = format!(
         r#"post_install() {{
   cat <<'MSG'
-配置模板在 /usr/share/{pkgname}/ 。对当前用户执行：
+配置模板在 /usr/share/{pkgname}/ 。对当前用户执行（先装其余软件，失败则跳过，再写入家目录）：
 
   {pkgname}-apply
 
@@ -818,8 +878,7 @@ fn write_aur_companion(root: &Path, meta: &Metadata, aur: &[String]) -> Result<(
     )?;
     let depends = pkgbuild_array("depends", aur);
     let body = format!(
-        r#"# Maintainer: {maint}
-# 不进二进制仓库。在本目录执行：paru -Bi
+        r#"{preamble}# 不进二进制仓库。在本目录执行：paru -Bi
 # 或：./scripts/install-aur.sh
 pkgname={name}-aur
 pkgver={ver}
@@ -832,7 +891,7 @@ license=('MIT')
     install -Dm644 /dev/null "${{pkgdir}}/usr/share/{name}-aur/.keep"
 }}
 "#,
-        maint = meta.maintainer,
+        preamble = pkgbuild_preamble(&meta.maintainer),
         name = meta.meta_pkgname(),
         ver = meta.pkgver,
         url = meta.url,
@@ -848,11 +907,23 @@ fn write_meta_apply(path: &Path, pkgname: &str) -> Result<()> {
 set -euo pipefail
 PKGNAME="{pkgname}"
 SHARE="/usr/share/${{PKGNAME}}"
-LIST="${{SHARE}}/overlays.list"
+# shellcheck source=/usr/share/{pkgname}/apply-lib.sh
+source "${{SHARE}}/apply-lib.sh"
+
 SYSTEM=0
-if [[ "${{1:-}}" == "--system" ]]; then
-  SYSTEM=1
+SKIP_PKGS=0
+for arg in "$@"; do
+  case "$arg" in
+    --system) SYSTEM=1 ;;
+    --skip-packages) SKIP_PKGS=1 ;;
+  esac
+done
+
+if [[ "$SYSTEM" -eq 0 && "$SKIP_PKGS" -eq 0 ]]; then
+  expo_try_install_list "${{SHARE}}/install-packages.list"
 fi
+
+LIST="${{SHARE}}/overlays.list"
 if [[ ! -f "$LIST" ]]; then
   echo "未找到 ${{LIST}}"
   exit 1
@@ -876,7 +947,8 @@ fi
 fn write_readme(
     root: &Path,
     meta: &Metadata,
-    pkgs: usize,
+    export_n: usize,
+    extra_install_n: usize,
     files: usize,
     overlays: &[String],
     aur: &[String],
@@ -940,9 +1012,10 @@ paru -Bi
     let body = format!(
         r#"# {repo}
 
-由 arch-expo 从本机导出。元包 `depends` 只含**勾选的应用**（能在同步库解析）和各配置 overlay。勾选包的依赖闭包不会抄进 PKGBUILD；未勾选但扫到配置的依赖写在 `optdepends`。AUR 包不写入二进制元包的 `depends`。
+由 arch-expo 从本机导出。元包与各 overlay **共用** `pkgver`（默认导出当天 `YYYY.MM.DD`，向导可改）；内容没变的包 `pkgrel` 不动，变了则 +1。`pacman -S` 元包时：`depends` 含**转移配置**的同步库软件和各 overlay（装不上则整次安装失败）。其余「新机安装」清单由 `{meta_pkg}-apply` 逐个安装，失败跳过，然后再把配置写入家目录。未勾选转移配置但扫到配置的依赖写在 `optdepends`。转移配置里的 AUR 包不能进二进制元包 `depends`。
 
-- 已选软件包：{pkgs}
+- 转移配置（硬依赖 / overlay 归属）：{export_n}
+- 其余新机安装（apply 逐个装，失败跳过）：{extra_install_n}
 - 纳入配置文件：{files}
 - 元包：`{meta_pkg}`
 - 配置包：
@@ -956,11 +1029,13 @@ paru -Bi
 ./scripts/build-repo.sh
 ```
 
-只更新某一个配置包（例如改了 zsh）。内容有变时导出器会自动把该包 `pkgrel` 加一，然后：
+只更新某一个配置包（例如改了 zsh）。同日再导出时内容有变会把该包 `pkgrel` 加一；换了 `pkgver`（换日）则全部从 1 起。然后：
 
 ```bash
 ./scripts/build-repo.sh {prefix}-zsh
 ```
+
+`repo/x86_64/` 会留下旧的 `.pkg.tar.*`，不进数据库的旧文件可用 `pacman -U` 回退。不要对 `repo-add` 使用 `-R`。
 
 ```bash
 ./scripts/print-pacman-snippet.sh
@@ -974,7 +1049,8 @@ sudo {meta_pkg}-apply --system
 也可只装/升级单个配置包，例如 `paru -S {prefix}-zsh` 后跑 `{prefix}-zsh-apply`。
 "#,
         repo = meta.repo_name,
-        pkgs = pkgs,
+        export_n = export_n,
+        extra_install_n = extra_install_n,
         files = files,
         meta_pkg = meta.meta_pkgname(),
         overlay_list = if overlay_list.is_empty() {
@@ -1014,6 +1090,15 @@ mod tests {
             version: "1".into(),
             explicit: true,
             foreign: false,
+        }
+    }
+
+    fn foreign_pkg(name: &str) -> Package {
+        Package {
+            name: name.into(),
+            version: "1".into(),
+            explicit: true,
+            foreign: true,
         }
     }
 
@@ -1058,7 +1143,7 @@ mod tests {
             .map(String::from)
             .collect();
 
-        let r = write_repo(&meta, &pkgs, &changes, &syncdb, false).unwrap();
+        let r = write_repo(&meta, &pkgs, &pkgs, &changes, &syncdb, false).unwrap();
         assert_eq!(r.files_packed, 2);
         let pb = r.root.join("pkgbuilds");
         assert!(pb.join("arch-expo-zsh/PKGBUILD").exists());
@@ -1068,20 +1153,32 @@ mod tests {
         assert!(!pb.join("arch-expo-vim").exists());
 
         let meta_pb = fs::read_to_string(pb.join("myrepo-test/PKGBUILD")).unwrap();
+        assert!(meta_pb.contains(&format!(
+            "Generated by arch-expo {}",
+            env!("CARGO_PKG_VERSION")
+        )));
+        assert!(meta_pb.contains(&format!("pkgver={}", meta.pkgver)));
         assert!(meta_pb.contains("'arch-expo-zsh'"));
         assert!(meta_pb.contains("'arch-expo-extra'"));
         assert!(meta_pb.contains("'zsh'"));
         assert!(meta_pb.contains("'vim'"));
 
         let zsh_pb = fs::read_to_string(pb.join("arch-expo-zsh/PKGBUILD")).unwrap();
+        assert!(zsh_pb.contains(&format!("pkgver={}", meta.pkgver)));
+        assert!(zsh_pb.contains(&format!(
+            "Generated by arch-expo {}",
+            env!("CARGO_PKG_VERSION")
+        )));
         assert!(zsh_pb.contains("depends=('bash' 'zsh')"));
         assert!(zsh_pb.contains("pkgrel=1"));
+        let extra_first = fs::read_to_string(pb.join("arch-expo-extra/PKGBUILD")).unwrap();
+        assert!(extra_first.contains(&format!("pkgver={}", meta.pkgver)));
 
         let overlays = fs::read_to_string(pb.join("myrepo-test/overlays.list")).unwrap();
         assert!(overlays.contains("arch-expo-zsh"));
         assert!(overlays.contains("arch-expo-extra"));
 
-        write_repo(&meta, &pkgs, &changes, &syncdb, false).unwrap();
+        write_repo(&meta, &pkgs, &pkgs, &changes, &syncdb, false).unwrap();
         let zsh_pb = fs::read_to_string(pb.join("arch-expo-zsh/PKGBUILD")).unwrap();
         assert!(
             zsh_pb.contains("pkgrel=1"),
@@ -1089,7 +1186,7 @@ mod tests {
         );
 
         fs::write(&zsh_rc, "zshrc changed\n").unwrap();
-        write_repo(&meta, &pkgs, &changes, &syncdb, false).unwrap();
+        write_repo(&meta, &pkgs, &pkgs, &changes, &syncdb, false).unwrap();
         let zsh_pb = fs::read_to_string(pb.join("arch-expo-zsh/PKGBUILD")).unwrap();
         assert!(
             zsh_pb.contains("pkgrel=2"),
@@ -1134,7 +1231,7 @@ mod tests {
             .map(String::from)
             .collect();
 
-        let r = write_repo(&meta, &pkgs, &changes, &syncdb, false).unwrap();
+        let r = write_repo(&meta, &pkgs, &pkgs, &changes, &syncdb, false).unwrap();
         let pb = r.root.join("pkgbuilds");
         let meta_pb = fs::read_to_string(pb.join("myrepo-extra/PKGBUILD")).unwrap();
         assert!(meta_pb.contains("'zsh'"));
@@ -1159,13 +1256,52 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
     }
 
-    fn foreign_pkg(name: &str) -> Package {
-        Package {
-            name: name.into(),
-            version: "1".into(),
-            explicit: true,
-            foreign: true,
-        }
+    #[test]
+    fn write_repo_extra_installs_go_to_apply_list() {
+        let root =
+            std::env::temp_dir().join(format!("arch-expo-extra-inst-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("src/zsh")).unwrap();
+        let zsh_rc = root.join("src/zsh/rc");
+        fs::write(&zsh_rc, "zshrc\n").unwrap();
+
+        let meta = Metadata {
+            repo_name: "myrepo-inst".into(),
+            maintainer: "tester".into(),
+            url: "https://example.invalid".into(),
+            pkgver: "0.1.0".into(),
+            prefix: "arch-expo".into(),
+            output_dir: root.join("out"),
+            description: "test".into(),
+        };
+        let changes = vec![change(zsh_rc.clone(), Some("zsh"), true)];
+        let export = vec![pkg("zsh")];
+        let install = vec![pkg("zsh"), pkg("firefox"), foreign_pkg("clipse-git")];
+        let syncdb: HashSet<String> = ["zsh", "firefox", "bash"]
+            .into_iter()
+            .map(String::from)
+            .collect();
+
+        let r = write_repo(&meta, &export, &install, &changes, &syncdb, false).unwrap();
+        let pb = r.root.join("pkgbuilds");
+        let meta_pb = fs::read_to_string(pb.join("myrepo-inst/PKGBUILD")).unwrap();
+        assert!(meta_pb.contains("'zsh'"));
+        assert!(meta_pb.contains("'arch-expo-zsh'"));
+        assert!(
+            !meta_pb.contains("    'firefox'\n"),
+            "extra install packages must not be meta hard depends"
+        );
+        assert!(!meta_pb.contains("'clipse-git'"));
+        let extra = fs::read_to_string(pb.join("myrepo-inst/install-packages.list")).unwrap();
+        assert!(extra.contains("firefox"));
+        assert!(extra.contains("clipse-git"));
+        assert!(!extra.contains("zsh"));
+        assert!(!pb.join("myrepo-inst/aur-packages.list").exists());
+        let apply = fs::read_to_string(pb.join("myrepo-inst/apply.sh")).unwrap();
+        assert!(apply.contains("expo_try_install_list"));
+        assert!(apply.contains("--skip-packages"));
+
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -1193,7 +1329,7 @@ mod tests {
         ];
         let syncdb: HashSet<String> = ["zsh", "bash"].into_iter().map(String::from).collect();
 
-        let r = write_repo(&meta, &pkgs, &changes, &syncdb, false).unwrap();
+        let r = write_repo(&meta, &pkgs, &pkgs, &changes, &syncdb, false).unwrap();
         let pb = r.root.join("pkgbuilds");
         let meta_pb = fs::read_to_string(pb.join("huzz-arch/PKGBUILD")).unwrap();
         assert!(meta_pb.contains("'zsh'"));
@@ -1216,6 +1352,7 @@ mod tests {
         assert!(!aur_list.contains("zsh"));
 
         let overlay = fs::read_to_string(pb.join("huzz-arch-clipse/PKGBUILD")).unwrap();
+        assert!(overlay.contains(&format!("pkgver={}", meta.pkgver)));
         assert!(overlay.contains("depends=('bash')"));
         assert!(!overlay.contains("depends=('bash' 'clipse')"));
         assert!(overlay.contains("optdepends=('clipse:"));
@@ -1223,6 +1360,7 @@ mod tests {
         assert!(pb.join("huzz-arch-aur/PKGBUILD").exists());
         assert!(pb.join("huzz-arch-aur/.expo-skip-repo").exists());
         let aur_pb = fs::read_to_string(pb.join("huzz-arch-aur/PKGBUILD")).unwrap();
+        assert!(aur_pb.contains(&format!("pkgver={}", meta.pkgver)));
         assert!(aur_pb.contains("'clipse-git'"));
         assert!(aur_pb.contains("'blueberry'"));
         assert!(r.root.join("scripts/install-aur.sh").exists());

@@ -2,8 +2,12 @@
 # 或提交到仓库 assets/config/config/programs/ 作为社区示例。
 # 以 _ 开头的文件不会载入。文件名即程序名，根表就是该程序。
 # 合并后对应 [config.programs.<程序>]。
+#
+# export：是否转移该程序的配置。
+# install：新机是否安装该程序（转移配置时其硬依赖仍会锁定为必装）。
 
-enable = true
+export = true
+install = true
 
 # [whitelist]
 # file = ["$HOME/.config/example/config"]

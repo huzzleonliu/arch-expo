@@ -9,6 +9,8 @@ use std::process::Command;
 use anyhow::{bail, Context, Result};
 use sha2::{Digest, Sha256};
 
+use crate::{tr, tr_fmt};
+
 pub fn is_root() -> bool {
     unsafe { libc::geteuid() == 0 }
 }
@@ -67,14 +69,21 @@ pub fn ensure_writable_dir(path: &Path) -> Result<()> {
     match fs::create_dir_all(path) {
         Ok(()) => {}
         Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
-            bail!(
+            bail!(tr_fmt!(
                 "无法创建输出目录 {}：权限不足。/home 只有 root 能写，请改到家目录下，例如 {}/Desktop/TEMP/repo-test",
+                "cannot create output directory {}: permission denied. /home is root-only; use a path under your home, e.g. {}/Desktop/TEMP/repo-test",
                 path.display(),
                 real_home().display()
-            );
+            ));
         }
         Err(e) => {
-            return Err(e).with_context(|| format!("无法创建输出目录 {}", path.display()));
+            return Err(e).with_context(|| {
+                tr_fmt!(
+                    "无法创建输出目录 {}",
+                    "cannot create output directory {}",
+                    path.display()
+                )
+            });
         }
     }
     let probe = path.join(".arch-expo-write-test");
@@ -85,11 +94,12 @@ pub fn ensure_writable_dir(path: &Path) -> Result<()> {
         }
         Err(e) => {
             let _ = fs::remove_file(&probe);
-            bail!(
+            bail!(tr_fmt!(
                 "无法写入 {}：{e}。请把输出目录改到你有写权限的位置，例如 {}/Desktop/TEMP/repo-test",
+                "cannot write {}: {e}. Use a directory you can write, e.g. {}/Desktop/TEMP/repo-test",
                 path.display(),
                 real_home().display()
-            );
+            ));
         }
     }
 }
@@ -168,7 +178,7 @@ pub fn read_bytes(path: &Path) -> Result<Vec<u8>> {
     match fs::read(path) {
         Ok(b) => Ok(b),
         Err(e) if e.kind() == io::ErrorKind::PermissionDenied => sudo_cat(path),
-        Err(e) => Err(e).with_context(|| format!("读取 {}", path.display())),
+        Err(e) => Err(e).with_context(|| tr_fmt!("读取 {}", "read {}", path.display())),
     }
 }
 
@@ -184,7 +194,7 @@ pub fn sha256_file(path: &Path) -> Result<String> {
             let bytes = sudo_cat(path)?;
             Ok(hex::encode(Sha256::digest(&bytes)))
         }
-        Err(e) => Err(e).with_context(|| format!("校验 {}", path.display())),
+        Err(e) => Err(e).with_context(|| tr_fmt!("校验 {}", "hash {}", path.display())),
     }
 }
 
@@ -210,13 +220,24 @@ pub fn copy_file(src: &Path, dest: &Path) -> Result<()> {
             sudo_copy(src, dest)?;
             Ok(())
         }
-        Err(e) => Err(e).with_context(|| format!("复制 {} -> {}", src.display(), dest.display())),
+        Err(e) => Err(e).with_context(|| {
+            tr_fmt!(
+                "复制 {} -> {}",
+                "copy {} -> {}",
+                src.display(),
+                dest.display()
+            )
+        }),
     }
 }
 
 fn sudo_cat(path: &Path) -> Result<Vec<u8>> {
     if which::which("sudo").is_err() && !is_root() {
-        bail!("无权读取 {}（需要 sudo）", path.display());
+        bail!(tr_fmt!(
+            "无权读取 {}（需要 sudo）",
+            "cannot read {} (sudo required)",
+            path.display()
+        ));
     }
     let mut cmd = if is_root() {
         let mut c = Command::new("cat");
@@ -232,7 +253,11 @@ fn sudo_cat(path: &Path) -> Result<Vec<u8>> {
         .with_context(|| format!("sudo cat {}", path.display()))?;
     if !out.status.success() {
         let err = String::from_utf8_lossy(&out.stderr);
-        bail!("无权读取 {}：{err}", path.display());
+        bail!(tr_fmt!(
+            "无权读取 {}：{err}",
+            "cannot read {}: {err}",
+            path.display()
+        ));
     }
     Ok(out.stdout)
 }
@@ -245,7 +270,11 @@ fn sudo_copy(src: &Path, dest: &Path) -> Result<()> {
         .status()
         .context("sudo cp")?;
     if !status.success() {
-        bail!("sudo 无法复制 {}", src.display());
+        bail!(tr_fmt!(
+            "sudo 无法复制 {}",
+            "sudo could not copy {}",
+            src.display()
+        ));
     }
     // sudo cp 会留下 root 属主，改回当前用户以免后续 makepkg 写不了
     let user = real_user();
@@ -270,38 +299,47 @@ pub fn chown_tree_to_real_user(root: &Path) -> Result<()> {
         .arg(format!("{user}:{user}"))
         .arg(root)
         .status()
-        .context("chown 输出目录")?;
+        .context(tr!("chown 输出目录", "chown output directory"))?;
     if !status.success() {
-        bail!("无法将 {} 交给用户 {user}", root.display());
+        bail!(tr_fmt!(
+            "无法将 {} 交给用户 {user}",
+            "cannot give {} to user {user}",
+            root.display()
+        ));
     }
     Ok(())
 }
 
 pub fn run_as_real_user(script: &Path, cwd: &Path) -> Result<()> {
     if !script.exists() {
-        bail!("找不到 {}", script.display());
+        bail!(tr_fmt!("找不到 {}", "not found: {}", script.display()));
     }
     let status = if is_root() {
         let user = sudo_user().ok_or_else(|| {
-            anyhow::anyhow!(
-                "makepkg 不能以 root 运行。请用普通用户启动，或 sudo -u <用户> 执行构建。"
-            )
+            anyhow::anyhow!(tr!(
+                "makepkg 不能以 root 运行。请用普通用户启动，或 sudo -u <用户> 执行构建。",
+                "makepkg cannot run as root. Start as a normal user, or run the build with sudo -u <user>."
+            ))
         })?;
         Command::new("sudo")
             .args(["-u", &user, "--", "bash"])
             .arg(script)
             .current_dir(cwd)
             .status()
-            .context("sudo -u 构建")?
+            .context(tr!("sudo -u 构建", "sudo -u build"))?
     } else {
         Command::new("bash")
             .arg(script)
             .current_dir(cwd)
             .status()
-            .context("启动 build-repo.sh")?
+            .context(tr!("启动 build-repo.sh", "start build-repo.sh"))?
     };
     if !status.success() {
-        bail!("build-repo.sh 退出码 {:?}", status.code());
+        bail!(tr_fmt!(
+            "build-repo.sh 退出码 {:?}",
+            "build-repo.sh exit {:?}",
+            status.code()
+        ));
     }
     Ok(())
 }

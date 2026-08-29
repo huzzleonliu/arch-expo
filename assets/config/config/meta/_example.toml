@@ -8,7 +8,8 @@
 # repo_name = "my-config-repo"
 # maintainer = "your-name"
 # url = "https://github.com/your-name/arch-expo"
-# pkgver = "0.1.0"
+# pkgver 每次启动默认填当天 YYYY.MM.DD（与 arch-expo 工具版本无关）。向导可改。
+# pkgver = "2026.08.29"
 # prefix = "arch-expo"
 # output_dir = "~/arch-expo-out"
 # description = "Exported local packages and configs"

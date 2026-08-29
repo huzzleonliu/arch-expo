@@ -15,6 +15,7 @@ use flate2::read::GzDecoder;
 use crate::pm::{Package, PackageManager};
 use crate::privfs;
 use crate::rules::rules;
+use crate::{tr, tr_fmt};
 
 #[derive(Debug, Clone)]
 pub struct ScanProgress {
@@ -41,10 +42,10 @@ pub enum ChangeKind {
 impl ChangeKind {
     pub fn label(self) -> &'static str {
         match self {
-            Self::Modified => "已改",
-            Self::Unowned => "无主",
-            Self::UserConfig => "用户",
-            Self::PkgExtra => "补集",
+            Self::Modified => tr!("已改", "mod"),
+            Self::Unowned => tr!("无主", "unowned"),
+            Self::UserConfig => tr!("用户", "user"),
+            Self::PkgExtra => tr!("补集", "extra"),
         }
     }
 }
@@ -75,7 +76,7 @@ pub fn scan_selected(
     let mut progress = ScanProgress {
         current: 0,
         total: 0,
-        message: "正在解析已装包依赖…".into(),
+        message: tr!("正在解析已装包依赖…", "Resolving installed package deps…").into(),
         detail: String::new(),
         found: 0,
     };
@@ -85,7 +86,10 @@ pub fn scan_selected(
     let pkg_n = targets.len();
     // 每个包一步，最后再加 Include 链一步
     progress.total = pkg_n + 1;
-    progress.message = format!("将扫描 {pkg_n} 个包（含有配置痕迹的依赖）");
+    progress.message = tr_fmt!(
+        "将扫描 {pkg_n} 个包（含有配置痕迹的依赖）",
+        "Will scan {pkg_n} packages (including deps with config traces)"
+    );
     progress.detail = String::new();
     report(&progress);
 
@@ -95,12 +99,24 @@ pub fn scan_selected(
     for (i, pkg) in targets.iter().enumerate() {
         progress.current = i + 1;
         progress.found = out.len();
-        progress.message = format!("[{}/{}] {}：读取 mtree", i + 1, pkg_n, pkg.name);
+        progress.message = tr_fmt!(
+            "[{}/{}] {}：读取 mtree",
+            "[{}/{}] {}: reading mtree",
+            i + 1,
+            pkg_n,
+            pkg.name
+        );
         progress.detail.clear();
         report(&progress);
 
         let mtree = load_mtree(pkg)?;
-        progress.message = format!("[{}/{}] {}：比对包内文件", i + 1, pkg_n, pkg.name);
+        progress.message = tr_fmt!(
+            "[{}/{}] {}：比对包内文件",
+            "[{}/{}] {}: comparing packaged files",
+            i + 1,
+            pkg_n,
+            pkg.name
+        );
         report(&progress);
         collect_mtree_changes(pkg, mtree.as_ref(), &mut out, &mut seen, &mut |path| {
             progress.detail = path.display().to_string();
@@ -108,13 +124,25 @@ pub fn scan_selected(
         })?;
         progress.found = out.len();
 
-        progress.message = format!("[{}/{}] {}：扫描 /etc 补集", i + 1, pkg_n, pkg.name);
+        progress.message = tr_fmt!(
+            "[{}/{}] {}：扫描 /etc 补集",
+            "[{}/{}] {}: scanning /etc extras",
+            i + 1,
+            pkg_n,
+            pkg.name
+        );
         progress.detail.clear();
         progress.found = out.len();
         report(&progress);
         collect_pkg_dir_extras(pm, pkg, mtree.as_ref(), &mut out, &mut seen)?;
 
-        progress.message = format!("[{}/{}] {}：扫描 ~/.config", i + 1, pkg_n, pkg.name);
+        progress.message = tr_fmt!(
+            "[{}/{}] {}：扫描 ~/.config",
+            "[{}/{}] {}: scanning ~/.config",
+            i + 1,
+            pkg_n,
+            pkg.name
+        );
         report(&progress);
         collect_user_config(pkg, &mut out, &mut seen)?;
         progress.found = out.len();
@@ -122,7 +150,11 @@ pub fn scan_selected(
     }
 
     progress.current = progress.total;
-    progress.message = "展开 Include / source 引用链…".into();
+    progress.message = tr!(
+        "展开 Include / source 引用链…",
+        "Expanding Include / source chains…"
+    )
+    .into();
     progress.detail.clear();
     progress.found = out.len();
     report(&progress);
@@ -132,15 +164,15 @@ pub fn scan_selected(
         report(&progress);
     })?;
 
-    progress.message = "应用用户 config.toml…".into();
+    progress.message = tr!("应用用户 config.toml…", "Applying user config.toml…").into();
     progress.detail.clear();
     progress.found = out.len();
     report(&progress);
     apply_user_list(&mut out, &mut seen)?;
 
     progress.found = out.len();
-    progress.message = "扫描完成".into();
-    progress.detail = format!("共 {} 处改动", out.len());
+    progress.message = tr!("扫描完成", "Scan complete").into();
+    progress.detail = tr_fmt!("共 {} 处改动", "{} change(s) total", out.len());
     report(&progress);
     Ok(out)
 }
@@ -484,8 +516,7 @@ pub fn should_precheck_package(pkg: &str, xdg: &HashSet<String>, dots: &HashSet<
     dots.contains(pkg) || dots.contains(pkg_base_name(pkg)) || package_matches_xdg(pkg, xdg)
 }
 
-/// 勾选：list enable 优先，其次 list/default 包黑名单；
-/// 若 `previous` 非空则按上次导出仓库里的包勾选，否则按配置痕迹。
+/// 勾选转移配置：用户包黑名单最高，其次 `export`，再否则 default 黑名单 / 上次仓库 / 痕迹。
 pub fn package_should_check(
     pkg: &str,
     xdg: &HashSet<String>,
@@ -493,12 +524,12 @@ pub fn package_should_check(
     list: Option<&crate::list::UserList>,
     previous: Option<&HashSet<String>>,
 ) -> bool {
+    if list.is_some_and(|l| l.is_pkg_blacklisted(pkg)) {
+        return false;
+    }
     if let Some(list) = list {
-        if let Some(en) = list.enable(pkg) {
+        if let Some(en) = list.export(pkg) {
             return en;
-        }
-        if list.is_pkg_blacklisted(pkg) {
-            return false;
         }
     }
     if rules().is_package_blacklisted(pkg) {
@@ -512,20 +543,37 @@ pub fn package_should_check(
     should_precheck_package(pkg, xdg, dots)
 }
 
-/// default/list 包黑名单，或 enable=false。enable=true 始终放行。
+/// 用户包黑名单最高；`export = false` 其次；再否则 default 包黑名单。
 pub fn package_blocked_from_backup(pkg: &str, list: Option<&crate::list::UserList>) -> bool {
+    if list.is_some_and(|l| l.is_pkg_blacklisted(pkg)) {
+        return true;
+    }
     if let Some(list) = list {
-        match list.enable(pkg) {
+        match list.export(pkg) {
             Some(true) => return false,
             Some(false) => return true,
-            None => {
-                if list.is_pkg_blacklisted(pkg) {
-                    return true;
-                }
-            }
+            None => {}
         }
     }
     rules().is_package_blacklisted(pkg)
+}
+
+/// 新机安装：用户 install 黑名单最高（含取消锁定）；否则转移配置闭包锁定；再否则 `install` 键。
+pub fn package_install_state(
+    pkg: &str,
+    in_export_closure: bool,
+    list: Option<&crate::list::UserList>,
+) -> (bool, bool) {
+    if list.is_some_and(|l| l.is_install_blacklisted(pkg)) {
+        return (false, false);
+    }
+    if in_export_closure {
+        return (true, true);
+    }
+    match list.and_then(|l| l.install(pkg)) {
+        Some(on) => (on, false),
+        None => (false, false),
+    }
 }
 
 fn dep_has_config_trace(pkg: &str, xdg: &HashSet<String>, dots: &HashSet<String>) -> bool {
@@ -557,7 +605,8 @@ fn decode_mtree(raw: &[u8]) -> Result<String> {
     if raw.starts_with(&[0x1f, 0x8b]) {
         let mut dec = GzDecoder::new(raw);
         let mut s = String::new();
-        dec.read_to_string(&mut s).context("解压 mtree")?;
+        dec.read_to_string(&mut s)
+            .context(tr!("解压 mtree", "decompress mtree"))?;
         return Ok(s);
     }
     Ok(String::from_utf8_lossy(raw).into_owned())
@@ -851,7 +900,7 @@ mod tests {
     }
 
     #[test]
-    fn package_check_respects_enable_and_blacklist() {
+    fn package_check_respects_export_and_blacklist() {
         let empty = HashSet::new();
         let list = crate::list::UserList::parse(
             r#"
@@ -859,10 +908,10 @@ mod tests {
 blacklist = ["go"]
 
 [programs.dconf]
-enable = true
+export = true
 
 [programs.zsh]
-enable = false
+export = false
 "#,
         )
         .unwrap();
@@ -893,6 +942,60 @@ enable = false
         assert!(package_blocked_from_backup("zsh", Some(&list)));
         assert!(package_blocked_from_backup("dconf", None));
         assert!(!package_blocked_from_backup("zsh", None));
+    }
+
+    #[test]
+    fn user_blacklist_beats_export_true() {
+        let empty = HashSet::new();
+        let list = crate::list::UserList::parse(
+            r#"
+[package]
+blacklist = ["dconf"]
+
+[programs.dconf]
+export = true
+"#,
+        )
+        .unwrap();
+        assert!(!package_should_check(
+            "dconf",
+            &empty,
+            &empty,
+            Some(&list),
+            None
+        ));
+        assert!(package_blocked_from_backup("dconf", Some(&list)));
+    }
+
+    #[test]
+    fn install_blacklist_beats_lock_and_flag() {
+        let list = crate::list::UserList::parse(
+            r#"
+[package]
+install_blacklist = ["jack2"]
+
+[programs.jack2]
+install = true
+"#,
+        )
+        .unwrap();
+        assert_eq!(
+            package_install_state("jack2", true, Some(&list)),
+            (false, false)
+        );
+        assert_eq!(
+            package_install_state("firefox", false, Some(&list)),
+            (false, false)
+        );
+        let list2 = crate::list::UserList::parse("[programs.firefox]\ninstall = true\n").unwrap();
+        assert_eq!(
+            package_install_state("firefox", false, Some(&list2)),
+            (true, false)
+        );
+        assert_eq!(
+            package_install_state("zsh", true, Some(&list2)),
+            (true, true)
+        );
     }
 
     #[test]
