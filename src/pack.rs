@@ -63,6 +63,7 @@ pub fn write_repo(
 
     let mut overlay_names: Vec<String> = Vec::new();
     let mut extra_origins: Vec<String> = Vec::new();
+    let mut system_files: Vec<String> = Vec::new();
     let mut packed = 0usize;
     let mut skipped_perm: Vec<String> = Vec::new();
     let mut skipped_other: Vec<String> = Vec::new();
@@ -92,7 +93,9 @@ pub fn write_repo(
                     .with_context(|| tr_fmt!("创建 {}", "create {}", parent.display()))?;
             }
             match crate::privfs::copy_file(&ch.path, &dest) {
-                Ok(()) => {}
+                Ok(()) => {
+                    let _ = fs::set_permissions(&dest, fs::Permissions::from_mode(0o644));
+                }
                 Err(e) => {
                     let msg = format!("{} ({e})", ch.path.display());
                     let err = format!("{e:#}");
@@ -156,6 +159,11 @@ pub fn write_repo(
             &manifest,
         )?;
         fs::write(cfg_dir.join(".expo-sig"), &sig)?;
+        for e in &manifest {
+            if e.system {
+                system_files.push(format!("{}\t{}", pkgname, e.abs));
+            }
+        }
         overlay_names.push(pkgname);
     }
 
@@ -168,6 +176,7 @@ pub fn write_repo(
         install_pkgs,
         &overlay_names,
         &extra_origins,
+        &system_files,
         syncdb,
     )?;
 
@@ -389,9 +398,11 @@ fn display_abs(abs: &Path) -> String {
     abs.display().to_string()
 }
 
+/// 家目录里的文件走普通用户 apply；其它路径（/etc、/usr/share、/opt 等）走 sudo --system。
 fn is_system(abs: &Path) -> bool {
-    let s = abs.to_string_lossy();
-    s.starts_with("/etc/") || s.starts_with("/usr/local/") || s.starts_with("/var/")
+    let abs = crate::privfs::normalize_path(abs);
+    let home = crate::privfs::real_home();
+    abs.strip_prefix(&home).is_err()
 }
 
 fn write_manifest(path: &Path, entries: &[ManifestEntry]) -> Result<()> {
@@ -422,6 +433,17 @@ if [[ ! -f "${{SHARE}}/manifest.tsv" ]]; then
   exit 1
 fi
 
+if [[ "$SYSTEM" -eq 1 && "$(id -u)" -ne 0 ]]; then
+  echo "系统路径需要 root：请 sudo ${{PKGNAME}}-apply --system"
+  exit 1
+fi
+
+if [[ "$SYSTEM" -eq 1 ]]; then
+  expo_fail_begin "$PKGNAME" system
+else
+  expo_fail_begin "$PKGNAME" user
+fi
+
 while IFS=$'\t' read -r rel abs; do
   [[ -z "$rel" || "$rel" == \#* ]] && continue
   abs="${{abs/#\~/$HOME}}"
@@ -430,18 +452,18 @@ while IFS=$'\t' read -r rel abs; do
   expo_is_system_path "$abs" && sys=1
   if [[ "$SYSTEM" -eq 1 ]]; then
     [[ "$sys" -eq 1 ]] || continue
-    if [[ "$(id -u)" -ne 0 ]]; then
-      echo "系统路径需要 root：请 sudo ${{PKGNAME}}-apply --system"
-      exit 1
-    fi
   else
     [[ "$sys" -eq 1 ]] && continue
   fi
   expo_install_file "${{SHARE}}/${{rel}}" "$abs"
 done < "${{SHARE}}/manifest.tsv"
 
-if [[ "$SYSTEM" -eq 0 ]]; then
-  echo "用户配置已写入。系统文件（/etc 等）请执行：sudo ${{PKGNAME}}-apply --system"
+if expo_fail_finish; then
+  if [[ "$SYSTEM" -eq 0 ]]; then
+    echo "用户配置已写入。家目录以外的文件请执行：sudo ${{PKGNAME}}-apply --system"
+  fi
+else
+  exit 1
 fi
 "#
     );
@@ -456,7 +478,7 @@ fn write_install_file(path: &Path, pkgname: &str) -> Result<()> {
 
   {pkgname}-apply
 
-系统路径（/etc 等）再执行：
+家目录以外的路径再执行：
 
   sudo {pkgname}-apply --system
 MSG
@@ -507,7 +529,7 @@ fn write_overlay_pkgbuild(
         String::new()
     } else {
         format!(
-            "# 系统文件由 apply --system 写入，避免与官方包路径冲突：\n{}\n",
+            "# 家目录以外的文件由 apply --system 写入，避免与官方包路径冲突：\n{}\n",
             backup.join("\n")
         )
     };
@@ -531,6 +553,7 @@ package() {{
     local share="${{pkgdir}}/usr/share/${{pkgname}}"
     install -d "${{share}}"
     cp -a "${{startdir}}/files/." "${{share}}/"
+    chmod -R a+rX "${{share}}"
     install -Dm755 "${{startdir}}/apply.sh" "${{pkgdir}}/usr/bin/${{pkgname}}-apply"
     install -Dm644 "${{startdir}}/../../common/apply-lib.sh" "${{share}}/apply-lib.sh"
 }}
@@ -571,6 +594,7 @@ fn write_meta_pkgbuild(
     install_pkgs: &[Package],
     overlays: &[String],
     extra_origins: &[String],
+    system_files: &[String],
     syncdb: &HashSet<String>,
 ) -> Result<(Vec<String>, Vec<String>)> {
     let dir = root.join("pkgbuilds").join(meta.meta_pkgname());
@@ -612,6 +636,7 @@ fn write_meta_pkgbuild(
     write_name_list(&dir.join("aur-packages.list"), &aur_export)?;
     write_name_list(&dir.join("optional-packages.list"), extra_origins)?;
     write_name_list(&dir.join("install-packages.list"), &extra_install)?;
+    write_name_list(&dir.join("system-files.list"), system_files)?;
     write_meta_install_file(
         &dir.join(format!("{}.install", meta.meta_pkgname())),
         meta.meta_pkgname(),
@@ -620,12 +645,13 @@ fn write_meta_pkgbuild(
         !extra_install.is_empty(),
     )?;
     let sig = format!(
-        "repo:{}\naur:{}\noverlays:{}\noptional:{}\nextra:{}",
+        "repo:{}\naur:{}\noverlays:{}\noptional:{}\nextra:{}\nsystem:{}",
         repo_deps.join("\n"),
         aur_export.join("\n"),
         overlays.join("\n"),
         extra_origins.join("\n"),
-        extra_install.join("\n")
+        extra_install.join("\n"),
+        system_files.join("\n")
     );
     let pkgrel = next_pkgrel(
         &dir.join("PKGBUILD"),
@@ -676,6 +702,12 @@ fn write_meta_pkgbuild(
     if !extra_install.is_empty() {
         extra_files.push_str(
             r#"    install -Dm644 "${startdir}/install-packages.list" "${share}/install-packages.list"
+"#,
+        );
+    }
+    if !system_files.is_empty() {
+        extra_files.push_str(
+            r#"    install -Dm644 "${startdir}/system-files.list" "${share}/system-files.list"
 "#,
         );
     }
@@ -846,7 +878,7 @@ fn write_meta_install_file(
 
   {pkgname}-apply
 
-系统路径（/etc 等）再执行：
+家目录以外的路径再执行（清单：/usr/share/{pkgname}/system-files.list）：
 
   sudo {pkgname}-apply --system
 {extra_msg}MSG
@@ -919,6 +951,17 @@ for arg in "$@"; do
   esac
 done
 
+if [[ "$SYSTEM" -eq 1 && "$(id -u)" -ne 0 ]]; then
+  echo "系统路径需要 root：请 sudo ${{PKGNAME}}-apply --system"
+  exit 1
+fi
+
+if [[ "$SYSTEM" -eq 1 ]]; then
+  expo_fail_begin "$PKGNAME" system
+else
+  expo_fail_begin "$PKGNAME" user
+fi
+
 if [[ "$SYSTEM" -eq 0 && "$SKIP_PKGS" -eq 0 ]]; then
   expo_try_install_list "${{SHARE}}/install-packages.list"
 fi
@@ -928,16 +971,27 @@ if [[ ! -f "$LIST" ]]; then
   echo "未找到 ${{LIST}}"
   exit 1
 fi
+if [[ "$SYSTEM" -eq 1 && -f "${{SHARE}}/system-files.list" ]]; then
+  echo "==> 系统文件清单 ${{SHARE}}/system-files.list"
+  cat "${{SHARE}}/system-files.list"
+fi
 while read -r name; do
   [[ -z "$name" || "$name" == \#* ]] && continue
   if [[ "$SYSTEM" -eq 1 ]]; then
-    "${{name}}-apply" --system
+    expo_try_run "${{name}}-apply" --system
   else
-    "${{name}}-apply"
+    expo_try_run "${{name}}-apply"
   fi
 done < "$LIST"
-if [[ "$SYSTEM" -eq 0 ]]; then
-  echo "全部用户配置已 apply。系统路径请：sudo ${{PKGNAME}}-apply --system"
+if expo_fail_finish; then
+  if [[ "$SYSTEM" -eq 0 ]]; then
+    echo "全部用户配置已 apply。家目录以外请：sudo ${{PKGNAME}}-apply --system"
+    if [[ -f "${{SHARE}}/system-files.list" ]]; then
+      echo "系统文件清单：${{SHARE}}/system-files.list"
+    fi
+  fi
+else
+  exit 1
 fi
 "#
     );
@@ -1012,7 +1066,7 @@ paru -Bi
     let body = format!(
         r#"# {repo}
 
-由 arch-expo 从本机导出。元包与各 overlay **共用** `pkgver`（默认导出当天 `YYYY.MM.DD`，向导可改）；内容没变的包 `pkgrel` 不动，变了则 +1。`pacman -S` 元包时：`depends` 含**转移配置**的同步库软件和各 overlay（装不上则整次安装失败）。其余「新机安装」清单由 `{meta_pkg}-apply` 逐个安装，失败跳过，然后再把配置写入家目录。未勾选转移配置但扫到配置的依赖写在 `optdepends`。转移配置里的 AUR 包不能进二进制元包 `depends`。
+由 arch-expo 从本机导出。元包与各 overlay **共用** `pkgver`（默认导出当天 `YYYY.MM.DD`，向导可改）；内容没变的包 `pkgrel` 不动，变了则 +1。`pacman -S` 元包时：`depends` 含**转移配置**的同步库软件和各 overlay（装不上则整次安装失败）。其余「新机安装」清单由 `{meta_pkg}-apply` 逐个安装，失败跳过，然后再把 **`$HOME` 下**的配置写入（单文件失败跳过，不中断）。家目录以外的路径见 `{meta_pkg}` 的 `system-files.list`，用 `sudo {meta_pkg}-apply --system` 写入。apply 失败时登录用户桌面 `apply-error/` 会有 `.log` 和 `-retry.sh`（`--system` 也写这里，文件名含 `system`）。未勾选转移配置但扫到配置的依赖写在 `optdepends`。转移配置里的 AUR 包不能进二进制元包 `depends`。
 
 - 转移配置（硬依赖 / overlay 归属）：{export_n}
 - 其余新机安装（apply 逐个装，失败跳过）：{extra_install_n}
@@ -1173,6 +1227,19 @@ mod tests {
         assert!(zsh_pb.contains("pkgrel=1"));
         let extra_first = fs::read_to_string(pb.join("arch-expo-extra/PKGBUILD")).unwrap();
         assert!(extra_first.contains(&format!("pkgver={}", meta.pkgver)));
+        assert!(zsh_pb.contains("chmod -R a+rX"));
+        let syslist = fs::read_to_string(pb.join("myrepo-test/system-files.list")).unwrap();
+        assert!(syslist.contains("arch-expo-zsh"));
+        assert!(syslist.contains("arch-expo-extra"));
+        let zsh_apply = fs::read_to_string(pb.join("arch-expo-zsh/apply.sh")).unwrap();
+        assert!(zsh_apply.contains("家目录以外"));
+        assert!(zsh_apply.contains("expo_fail_begin"));
+        assert!(zsh_apply.contains("expo_fail_finish"));
+        let meta_apply = fs::read_to_string(pb.join("myrepo-test/apply.sh")).unwrap();
+        assert!(meta_apply.contains("expo_try_run"));
+        assert!(meta_apply.contains("system-files.list"));
+        assert!(meta_apply.contains("expo_fail_begin"));
+        assert!(meta_apply.contains("expo_fail_finish"));
 
         let overlays = fs::read_to_string(pb.join("myrepo-test/overlays.list")).unwrap();
         assert!(overlays.contains("arch-expo-zsh"));
@@ -1383,6 +1450,19 @@ mod tests {
             5
         );
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn is_system_is_anything_outside_home() {
+        let home = crate::privfs::real_home();
+        assert!(!is_system(
+            &home.join(".config/fcitx5/conf/notifications.conf")
+        ));
+        assert!(!is_system(&home));
+        assert!(is_system(Path::new("/etc/zsh/zshenv")));
+        assert!(is_system(Path::new("/usr/share/foo")));
+        assert!(is_system(Path::new("/opt/bar")));
+        assert!(is_system(Path::new("/usr/local/etc/foo")));
     }
 
     #[test]

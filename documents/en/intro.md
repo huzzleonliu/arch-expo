@@ -18,7 +18,7 @@ When you reinstall or sync several Arch boxes, official repos ship the software,
 | --- | --- |
 | `{repo}` meta package | Packages selected for config export and resolvable in sync DBs plus overlays go in `depends` (the whole install aborts if they cannot be installed); extra new-machine installs are applied one-by-one by `*-apply` (failures skipped); export-list AUR and unchecked deps with scanned configs go in `optdepends` |
 | `{repo}-aur` | AUR-only companion PKGBUILD for `paru -Bi`; not `repo-add`ed |
-| `{prefix}-<program>` overlay | Changed configs for that program; shares `pkgver` with the meta package; `*-apply` writes the home tree, `sudo *-apply --system` writes `/etc` |
+| `{prefix}-<program>` overlay | Changed configs for that program; shares `pkgver` with the meta package; `*-apply` writes `$HOME`, `sudo *-apply --system` writes everything else |
 | `common/apply-lib.sh` | Shared helpers: backup, merge dirs, install from a manifest |
 
 System files are not packed onto paths already owned by official packages (to avoid pacman conflicts). They live under `/usr/share/<overlay>/` and are applied after install. Secrets, `machine-id`, `ssh_host_*`, and similar paths are skipped by default.

@@ -71,4 +71,4 @@ yay -S arch-expo
 1. 在新机 `pacman.conf` 里加上导出时给出的 `[仓库名]` 段（或 `file://` 本地路径）。
 2. `pacman -Sy` 后安装元包。
 3. 有 AUR 依赖时用 `{仓库名}-aur` 或 `scripts/install-aur.sh`。
-4. 对每个 overlay 执行 `*-apply`（系统文件加 `sudo *-apply --system`）。安装钩子**不会**自动 apply。
+4. 对每个 overlay 执行 `*-apply`（`$HOME` 下的文件）；家目录以外再 `sudo *-apply --system`（或一次 `sudo 元包-apply --system`）。安装钩子**不会**自动 apply。单文件失败会跳过；若有失败，登录用户桌面的 `apply-error/` 会有 `.log` 和 `-retry.sh`（`--system` 也写这里，文件名带 `system`）。

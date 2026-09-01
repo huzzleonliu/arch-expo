@@ -64,7 +64,9 @@ For packages marked to export configs, plus installed hard/optional deps that al
 
 Configs found on dependencies go into overlays. The dependency closure is **not** copied into the meta package `depends`. Reading root-only `/etc` files temporarily leaves fullscreen for sudo.
 
-On a new machine, `pacman -S` the meta package hard-depends on sync-db packages selected for config export plus overlays (the whole transaction fails if any is missing). Extra packages from the install page are installed one-by-one by `meta-apply` via pacman/paru; failures are skipped, then home configs are written. `sudo meta-apply --system` only writes `/etc`. Configs only: `meta-apply --skip-packages`.
+On a new machine, `pacman -S` the meta package hard-depends on sync-db packages selected for config export plus overlays (the whole transaction fails if any is missing). Extra packages from the install page are installed one-by-one by `meta-apply` via pacman/paru; failures are skipped, then configs **under `$HOME`** are written (per-file failures are skipped). `sudo meta-apply --system` writes paths outside the home directory (listed in the meta package’s `system-files.list`). Configs only: `meta-apply --skip-packages`. Templates under `/usr/share/<overlay>/` are world-readable; original `600` modes are not kept.
+
+If apply finishes cleanly, it only prints what was written. On failures it writes a `.log` (why) and a `-retry.sh` (commands to re-run) under `apply-error/` on the login user’s desktop. User apply and `sudo --system` **share that folder**, with `user` / `system` and the package name in the filename. Under sudo it uses `SUDO_USER`’s desktop and chowns the files; it does not write to `/root` or `/var/log`.
 
 ### 5. Review changes
 

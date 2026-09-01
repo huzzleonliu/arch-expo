@@ -501,6 +501,9 @@ mod tests {
         assert_eq!(r.owner_for_xdg_dir("chromium").as_deref(), Some("chromium"));
         assert_eq!(r.canonical_package("neovim-git"), "neovim");
         assert_eq!(r.canonical_package("fcitx5-rime"), "fcitx5");
+        assert_eq!(r.canonical_package("waybar-cava-git"), "waybar-cava-git");
+        assert_eq!(r.canonical_package("waybar"), "waybar");
+        assert_eq!(r.owner_for_xdg_dir("waybar").as_deref(), Some("waybar"));
         assert_eq!(r.canonical_package("neovide"), "neovide");
         assert!(r.is_package_blacklisted("dconf"));
         assert!(r.is_package_blacklisted("libaccounts-glib"));

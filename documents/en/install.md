@@ -79,4 +79,4 @@ A rolling package may be named `arch-expo-git`; use whatever was actually upload
 1. Add the `[repo]` snippet from the export to `pacman.conf` (or a `file://` local path).
 2. `pacman -Sy`, then install the meta package.
 3. For AUR deps, use `{repo}-aur` or `scripts/install-aur.sh`.
-4. Run `*-apply` for each overlay (`sudo *-apply --system` for system files). Install hooks **do not** apply automatically.
+4. Run `*-apply` for each overlay (files under `$HOME`); then `sudo *-apply --system` for paths outside home (or once: `sudo meta-apply --system`). Install hooks **do not** apply automatically. Per-file failures are skipped. If anything failed, `apply-error/` on the login user’s desktop gets a `.log` and a `-retry.sh` (`--system` uses the same folder, with `system` in the filename).

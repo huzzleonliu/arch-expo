@@ -397,14 +397,12 @@ fn collect_user_config(
     names.push(pkg_base_name(&pkg.name).to_string());
     names.sort();
     names.dedup();
+    let owner = rules().canonical_package(&pkg.name);
     for name in names {
         let dir = cfg.join(&name);
         if !dir.exists() {
             continue;
         }
-        let owner = rules()
-            .owner_for_xdg_dir(&name)
-            .unwrap_or_else(|| pkg.name.clone());
         for entry in walkdir::WalkDir::new(&dir).into_iter().flatten() {
             if !entry.file_type().is_file() {
                 continue;
@@ -426,13 +424,12 @@ fn collect_user_config(
         }
     }
     let home = crate::privfs::real_home();
-    let home_owner = rules().canonical_package(&pkg.name);
     for name in rules().home_files_to_collect(&pkg.name) {
         let path = home.join(name);
         if path.is_file() && !is_probably_secret(&path) && seen.insert(path.clone()) {
             out.push(FileChange {
                 path,
-                owner: Some(home_owner.clone()),
+                owner: Some(owner.clone()),
                 kind: ChangeKind::UserConfig,
                 via: None,
                 selected: true,
@@ -889,6 +886,18 @@ mod tests {
         let mut xdg = HashSet::new();
         xdg.insert("hypr".into());
         assert!(should_precheck_package("hyprland", &xdg, &HashSet::new()));
+    }
+
+    #[test]
+    fn waybar_cava_uses_waybar_config_dir_but_own_overlay() {
+        let mut xdg = HashSet::new();
+        xdg.insert("waybar".into());
+        assert!(package_matches_xdg("waybar", &xdg));
+        assert!(package_matches_xdg("waybar-cava-git", &xdg));
+        assert!(package_matches_xdg("waybar-cava", &xdg));
+        let r = crate::cfg::load_rules().unwrap();
+        assert_eq!(r.canonical_package("waybar-cava-git"), "waybar-cava-git");
+        assert_eq!(r.canonical_package("waybar"), "waybar");
     }
 
     #[test]

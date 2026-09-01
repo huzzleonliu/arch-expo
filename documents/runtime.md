@@ -62,7 +62,9 @@ Ctrl+S 或填完 Enter 后写入 `[config.meta]`，再探测包管理器。
 
 依赖上扫到的配置会进 overlay，**不会**把依赖闭包抄进元包 `depends`。需要读仅 root 可读的 `/etc` 时会暂时离开全屏要 sudo。
 
-新机：`pacman -S` 元包会硬依赖「转移配置」的同步库软件和 overlay（缺一个则整次失败）。其余安装页勾选由 `元包-apply` 逐个 `pacman -S` / paru，失败跳过，然后再铺家目录配置。`sudo 元包-apply --system` 只铺 `/etc`。只铺配置：`元包-apply --skip-packages`。
+新机：`pacman -S` 元包会硬依赖「转移配置」的同步库软件和 overlay（缺一个则整次失败）。其余安装页勾选由 `元包-apply` 逐个 `pacman -S` / paru，失败跳过，然后再铺 **`$HOME` 下**的配置（单文件失败跳过）。`sudo 元包-apply --system` 铺家目录以外的路径（清单在元包的 `system-files.list`）。只铺配置：`元包-apply --skip-packages`。`/usr/share/<overlay>/` 里的模板对普通用户可读，不保留原文件的 `600`。
+
+apply 全部成功则只打印写入信息。有失败时在登录用户桌面的 `apply-error/` 写下 `.log`（失败原因）和 `-retry.sh`（可再跑的命令）。用户 apply 与 `sudo --system` **都放这里**，文件名带 `user` / `system` 和包名；sudo 时按 `SUDO_USER` 找桌面并 chown 给该用户，不写 `/root` 或 `/var/log`。
 
 ### 5. 审查改动
 

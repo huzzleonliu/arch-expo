@@ -1,0 +1,4 @@
+# 与官方 waybar 冲突的 AUR 包，单独 overlay；配置目录仍是 ~/.config/waybar。
+
+packages = ["waybar-cava-git", "waybar-cava"]
+xdg_dirs = ["waybar"]
